@@ -13,7 +13,7 @@ STATE_DIR   := $(HOME)/.local/state/hypr-spellbook-swap
 
 .DEFAULT_GOAL := help
 
-.PHONY: help check fmt fmt-check lint test font verify verify-nix e2e hooks install uninstall reset-state remove-installed-files
+.PHONY: help check fmt fmt-check lint check-rules test font verify verify-nix e2e hooks install uninstall reset-state remove-installed-files
 
 # Overridable so CI (or anyone testing against a non-system build) can point
 # at an arbitrary Hyprland binary; default preserves today's behavior exactly
@@ -34,11 +34,22 @@ fmt: ## Format Lua with stylua
 fmt-check: ## Check Lua formatting
 	$(STYLUA) --check .
 
-lint: ## Run luacheck
+lint: ## Run luacheck and static contract rules
+lint: check-rules
 	$(LUACHECK) .
 
-test: ## Run the unit tests
+check-rules: ## Enforce zero Lua patterns and zero pcall in src/
+	@if grep -nE '(:|string\.)(match|gmatch|gsub)\(' src/*.lua; then \
+		echo "check-rules: Lua pattern calls are forbidden in src/"; exit 1; \
+	fi
+	@if grep -nE '\bpcall\(' src/*.lua; then \
+		echo "check-rules: pcall() is forbidden in src/"; exit 1; \
+	fi
+
+test: ## Run the unit tests and Waybar JSON contract tests
 	@for f in $(SPECS); do echo "== $$f"; $(LUA) $$f || exit 1; done
+	@echo "== test/contract-waybar.sh"
+	@./test/contract-waybar.sh
 
 font: ## Rebuild the icon font from SVGs
 	cd font && ./build.sh
@@ -73,7 +84,7 @@ verify: ## Validate test/hyprland.lua through Hyprland
 # continuations into one line, so a # would comment out everything after it.
 # (This is why the notes above are here rather than beside each command.)
 verify-nix: ## Verify against upstream Hyprland in Docker
-	docker run --rm -e GH_TOKEN -v "$(CURDIR)":/workspace -w /workspace nixos/nix:latest sh -c '\
+	docker run --rm --security-opt no-new-privileges -e GH_TOKEN -v "$(CURDIR)":/workspace:ro -w /workspace nixos/nix:latest sh -c '\
 		if [ -n "$$GH_TOKEN" ]; then \
 			mkdir -p /etc/nix && \
 			printf "access-tokens = github.com=%s\n" "$$GH_TOKEN" >> /etc/nix/nix.conf; \
@@ -81,7 +92,8 @@ verify-nix: ## Verify against upstream Hyprland in Docker
 		: > /.socket2.sock; \
 		git config --global --add safe.directory /workspace && \
 		nix --extra-experimental-features "nix-command flakes" \
-		    --option accept-flake-config true \
+		    --option extra-substituters "https://hyprland.cachix.org" \
+		    --option extra-trusted-public-keys "hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc=" \
 		    run --override-input hyprland github:hyprwm/Hyprland .#verify \
 	'
 
@@ -118,12 +130,12 @@ install: ## Install the module, Waybar execs, font, and notify icons
 	@test -d src || { echo "install: run from the repo root (missing src/)"; exit 1; }
 	@test -f font/dist/hypr-spellbook-swap-layouts.ttf || { echo "install: font missing; run 'make font' first"; exit 1; }
 	mkdir -p "$(MODULE_DEST)" "$(HOME)/.local/bin" "$(HOME)/.local/share/fonts" "$(ICON_DEST)"
-	cp src/*.lua "$(MODULE_DEST)/"
-	cp scripts/waybar-layout.sh "$(WAYBAR_BIN)"
-	cp scripts/waybar-cycle.sh "$(CYCLE_BIN)"
-	chmod +x "$(WAYBAR_BIN)" "$(CYCLE_BIN)"
-	cp font/dist/hypr-spellbook-swap-layouts.ttf "$(FONT_DEST)"
+	cp --remove-destination src/*.lua "$(MODULE_DEST)/"
+	install -m 0755 scripts/waybar-layout.sh "$(WAYBAR_BIN)"
+	install -m 0755 scripts/waybar-cycle.sh "$(CYCLE_BIN)"
+	cp --remove-destination font/dist/hypr-spellbook-swap-layouts.ttf "$(FONT_DEST)"
 	# White stroke: these are pixmaps in swaync, not glyphs, so CSS color does not apply.
+	rm -f "$(ICON_DEST)/dwindle.svg" "$(ICON_DEST)/master.svg" "$(ICON_DEST)/scrolling.svg" "$(ICON_DEST)/monocle.svg" "$(ICON_DEST)/lua-grid.svg"
 	sed 's/#000/#ffffff/g' font/icons/e900-dwindle.svg > "$(ICON_DEST)/dwindle.svg"
 	sed 's/#000/#ffffff/g' font/icons/e901-master.svg > "$(ICON_DEST)/master.svg"
 	sed 's/#000/#ffffff/g' font/icons/e902-scrolling.svg > "$(ICON_DEST)/scrolling.svg"

@@ -79,18 +79,41 @@ function Core.waybar_state(config, tiled_layout)
     }
 end
 
+-- Single-quote a string for POSIX /bin/sh without Lua patterns.
+function Core.shell_quote(text)
+    local parts = { "'" }
+    for i = 1, #text do
+        local ch = text:sub(i, i)
+        if ch == "'" then
+            parts[#parts + 1] = "'\\''"
+        else
+            parts[#parts + 1] = ch
+        end
+    end
+    parts[#parts + 1] = "'"
+    return table.concat(parts)
+end
+
+function Core.valid_waybar_signal(signal)
+    return type(signal) == "number"
+        and signal == math.floor(signal)
+        and signal >= 0
+        and signal <= 30
+end
+
 function Core.notify_send_cmd(label, image_path)
     -- Body is the label only. The PUA glyph belongs to Waybar; swaync does not
     -- load the layout font, so putting it in the text is a tofu box. -i fills
     -- the image slot. The path is quoted by the caller.
+    local quoted_label = Core.shell_quote(tostring(label))
     if image_path then
         return string.format(
-            'notify-send -t 1500 -a hypr-spellbook-swap -i %s "Layout" "%s"',
+            "notify-send -t 1500 -a hypr-spellbook-swap -i %s 'Layout' %s",
             image_path,
-            label
+            quoted_label
         )
     end
-    return string.format('notify-send -t 1500 -a hypr-spellbook-swap "Layout" "%s"', label)
+    return string.format("notify-send -t 1500 -a hypr-spellbook-swap 'Layout' %s", quoted_label)
 end
 
 -- Sticky state is tagged `id:<n>=<layout>` / `name:<name>=<layout>`.
@@ -104,12 +127,15 @@ end
 local ID_PREFIX = "id:"
 local NAME_PREFIX = "name:"
 local SPECIAL_PREFIX = "special:"
+local ICON_PREFIX = "icon:"
+local LABEL_PREFIX = "label:"
+local FORMAT_VERSION = "v1"
 -- Inclusive numeric IDs. Same Dispatchers section as name: / previous.
 local MIN_WORKSPACE_ID = 1
 local MAX_WORKSPACE_ID = 2147483647
--- Bytes that would break our `key=layout` lines.
-local ENCODE_CHARS = "%=\n\r\0"
-local HEX = "0123456789ABCDEFabcdef"
+-- Bytes that would break our `key=value` lines.
+local FORBIDDEN_VALUE_CHARS = "\n\r\0"
+local FORBIDDEN_KEY_CHARS = "=\n\r\0"
 local DIGITS = "0123456789"
 -- Wiki example is `name:Better anime`. Punctuation stays out so a name
 -- cannot be a rule selector (`w[tv1]`, `m[DP-1]`, `r[2-4]`):
@@ -132,40 +158,13 @@ local function has_char(s, ch)
     return s:find(ch, 1, true) ~= nil
 end
 
-function Core.percent_encode(text)
-    local parts = {}
-    for i = 1, #text do
-        local ch = text:sub(i, i)
-        if has_char(ENCODE_CHARS, ch) then
-            parts[#parts + 1] = string.format("%%%02X", string.byte(ch))
-        else
-            parts[#parts + 1] = ch
+local function has_any_char(s, chars)
+    for i = 1, #chars do
+        if s:find(chars:sub(i, i), 1, true) ~= nil then
+            return true
         end
     end
-    return table.concat(parts)
-end
-
-function Core.percent_decode(text)
-    local parts = {}
-    local i = 1
-    while i <= #text do
-        if text:sub(i, i) == "%" then
-            local hex = text:sub(i + 1, i + 2)
-            if
-                #hex ~= 2
-                or not has_char(HEX, hex:sub(1, 1))
-                or not has_char(HEX, hex:sub(2, 2))
-            then
-                return nil
-            end
-            parts[#parts + 1] = string.char(tonumber(hex, 16))
-            i = i + 3
-        else
-            parts[#parts + 1] = text:sub(i, i)
-            i = i + 1
-        end
-    end
-    return table.concat(parts)
+    return false
 end
 
 local function charset_ok(s, allowed)
@@ -298,82 +297,114 @@ function Core.path_is_safe(path)
     return not has_char(path, "'") and not has_char(path, "\n") and not has_char(path, "\0")
 end
 
+function Core.format_parse_error(path, err)
+    return string.format("%s:%d: %s", path, err.line, err.reason)
+end
+
 function Core.serialize_state(state)
     local lines = {}
     for key, layout in pairs(state) do
         local kind, identity = Core.state_kind(key)
-        if kind then
-            lines[#lines + 1] = kind
-                .. ":"
-                .. Core.percent_encode(identity)
-                .. "="
-                .. Core.percent_encode(layout)
+        if
+            kind
+            and type(layout) == "string"
+            and layout ~= ""
+            and not has_any_char(identity, FORBIDDEN_KEY_CHARS)
+            and not has_any_char(layout, FORBIDDEN_KEY_CHARS)
+        then
+            lines[#lines + 1] = kind .. ":" .. identity .. "=" .. layout
         end
     end
     table.sort(lines)
-    if next(state) == nil then
-        return ""
+    if #lines == 0 then
+        return FORMAT_VERSION .. "\n"
     end
-    return table.concat(lines, "\n") .. "\n"
+    return FORMAT_VERSION .. "\n" .. table.concat(lines, "\n") .. "\n"
 end
 
 local function parse_state_line(line)
     local separator = line:find("=", 1, true)
     if not separator then
-        return nil
+        return nil, nil, "missing '=' separator"
     end
-    local left = Core.percent_decode(line:sub(1, separator - 1))
-    local layout = Core.percent_decode(line:sub(separator + 1))
-    if not left or not layout or layout == "" then
-        return nil
+    local left = line:sub(1, separator - 1)
+    local layout = line:sub(separator + 1)
+    if layout == "" then
+        return nil, nil, "empty layout value"
     end
-    if
-        has_char(layout, "=")
-        or has_char(layout, "\n")
-        or has_char(layout, "\r")
-        or has_char(layout, "\0")
-    then
-        return nil
+    if has_any_char(layout, FORBIDDEN_KEY_CHARS) then
+        return nil, nil, "layout contains forbidden character"
     end
     if left:sub(1, #ID_PREFIX) == ID_PREFIX then
-        local id = parse_id(left:sub(#ID_PREFIX + 1))
+        local raw_id = left:sub(#ID_PREFIX + 1)
+        local id = parse_id(raw_id)
         if not id then
-            return nil
+            return nil, nil, "invalid workspace id '" .. raw_id .. "'"
         end
-        return Core.id_key(id), layout
+        return Core.id_key(id), layout, nil
     end
     if left:sub(1, #NAME_PREFIX) == NAME_PREFIX then
         local name = left:sub(#NAME_PREFIX + 1)
         if not Core.valid_workspace_name(name) then
-            return nil
+            return nil, nil, "invalid workspace name '" .. name .. "'"
         end
-        return Core.name_key(name), layout
+        return Core.name_key(name), layout, nil
     end
-    return nil
+    return nil, nil, "unknown key prefix (expected 'id:' or 'name:')"
 end
 
--- Parse tagged `id:` / `name:` lines. Split on the first "=" with plain find.
--- Decode, then allowlist. One bad line makes the whole file invalid.
+-- Parse a v1 state file (`v1` header followed by tagged `id:` / `name:` lines).
+-- Splits on the first "=" with plain find and validates against the allowlist.
+-- Returns `state, nil` on success or `nil, { line, raw, reason }` on error.
 function Core.parse_state(text)
+    if type(text) ~= "string" or text == "" then
+        return nil, { line = 1, raw = "", reason = "empty state file (expected 'v1' header)" }
+    end
     local state = {}
-    local valid = true
     local pos = 1
+    local line_num = 0
     while pos <= #text do
+        line_num = line_num + 1
         local newline = text:find("\n", pos, true)
         local line_end = newline and newline - 1 or #text
         local line = text:sub(pos, line_end)
         pos = line_end + 2
 
-        if line ~= "" then
-            local key, layout = parse_state_line(line)
-            if not key then
-                valid = false
-            else
-                state[key] = layout
+        if has_char(line, "\r") then
+            return nil,
+                {
+                    line = line_num,
+                    raw = line,
+                    reason = "unexpected CR (CRLF line endings are not supported)",
+                }
+        end
+
+        if line_num == 1 then
+            if line ~= FORMAT_VERSION then
+                return nil,
+                    {
+                        line = 1,
+                        raw = line,
+                        reason = "expected '" .. FORMAT_VERSION .. "' header, got '" .. line .. "'",
+                    }
             end
+        elseif line ~= "" then
+            local key, layout, reason = parse_state_line(line)
+            if not key then
+                return nil, { line = line_num, raw = line, reason = reason }
+            end
+            if state[key] ~= nil then
+                return nil,
+                    {
+                        line = line_num,
+                        raw = line,
+                        reason = "duplicate key '" .. key .. "'",
+                    }
+            end
+            state[key] = layout
         end
     end
-    return state, valid
+    return state, nil
 end
 
 -- Keep saved layouts that still belong to the configured cycle. Removed or
@@ -425,30 +456,123 @@ function Core.filter_cycle(cycle, valid_lua)
     return kept, dropped
 end
 
--- Serialize a string->string map to a Lua table literal, keys sorted for
--- deterministic output. string.format("%q") makes each entry round-trip.
-local function serialize_string_map(map)
+local function append_waybar_entries(lines, prefix, map)
     local keys = {}
     for name in pairs(map or {}) do
         keys[#keys + 1] = name
     end
     table.sort(keys)
-    local parts = {}
     for _, name in ipairs(keys) do
-        parts[#parts + 1] = string.format("        [%q] = %q,", name, map[name])
+        local value = map[name]
+        if type(name) ~= "string" or name == "" or has_any_char(name, FORBIDDEN_KEY_CHARS) then
+            return "invalid " .. prefix .. " key '" .. tostring(name) .. "'"
+        end
+        if type(value) ~= "string" or has_any_char(value, FORBIDDEN_VALUE_CHARS) then
+            return "invalid " .. prefix .. " value for '" .. name .. "'"
+        end
+        lines[#lines + 1] = prefix .. name .. "=" .. value
     end
-    return "{\n" .. table.concat(parts, "\n") .. "\n    }"
+    return nil
 end
 
--- Serialize the effective icons/labels to a loadable Lua chunk. sb.setup writes
--- this so the out-of-process Waybar emit reads the SAME config you configured,
--- not just the shipped defaults.
-function Core.serialize_config(config)
-    return "return {\n    icons = "
-        .. serialize_string_map(config.icons)
-        .. ",\n    labels = "
-        .. serialize_string_map(config.labels)
-        .. ",\n}\n"
+-- Serialize the effective icons/labels as a v1 key-value data file (never
+-- executed as Lua). sb.setup writes this so the out-of-process Waybar emit
+-- reads the SAME config you configured, not just the shipped defaults.
+function Core.serialize_waybar_config(config)
+    local lines = {}
+    local err = append_waybar_entries(lines, ICON_PREFIX, config.icons)
+    if err then
+        return nil, err
+    end
+    err = append_waybar_entries(lines, LABEL_PREFIX, config.labels)
+    if err then
+        return nil, err
+    end
+    if #lines == 0 then
+        return FORMAT_VERSION .. "\n", nil
+    end
+    return FORMAT_VERSION .. "\n" .. table.concat(lines, "\n") .. "\n", nil
+end
+
+local function parse_waybar_line(line)
+    local separator = line:find("=", 1, true)
+    if not separator then
+        return nil, nil, nil, "missing '=' separator"
+    end
+    local left = line:sub(1, separator - 1)
+    local value = line:sub(separator + 1)
+    if has_any_char(value, FORBIDDEN_VALUE_CHARS) then
+        return nil, nil, nil, "value contains forbidden character"
+    end
+    local section, key
+    if left:sub(1, #ICON_PREFIX) == ICON_PREFIX then
+        section = "icons"
+        key = left:sub(#ICON_PREFIX + 1)
+    elseif left:sub(1, #LABEL_PREFIX) == LABEL_PREFIX then
+        section = "labels"
+        key = left:sub(#LABEL_PREFIX + 1)
+    else
+        return nil, nil, nil, "unknown key prefix (expected 'icon:' or 'label:')"
+    end
+    if key == "" or has_any_char(key, FORBIDDEN_KEY_CHARS) then
+        return nil, nil, nil, "invalid key '" .. key .. "'"
+    end
+    return section, key, value, nil
+end
+
+-- Parse a v1 Waybar config file (`v1` header followed by `icon:<k>=<v>` and
+-- `label:<k>=<v>` lines). Returns `{ icons = ..., labels = ... }, nil` on
+-- success or `nil, { line, raw, reason }` on error.
+function Core.parse_waybar_config(text)
+    if type(text) ~= "string" or text == "" then
+        return nil, { line = 1, raw = "", reason = "empty waybar config (expected 'v1' header)" }
+    end
+    local result = { icons = {}, labels = {} }
+    local pos = 1
+    local line_num = 0
+    while pos <= #text do
+        line_num = line_num + 1
+        local newline = text:find("\n", pos, true)
+        local line_end = newline and newline - 1 or #text
+        local line = text:sub(pos, line_end)
+        pos = line_end + 2
+
+        if has_char(line, "\r") then
+            return nil,
+                {
+                    line = line_num,
+                    raw = line,
+                    reason = "unexpected CR (CRLF line endings are not supported)",
+                }
+        end
+
+        if line_num == 1 then
+            if line ~= FORMAT_VERSION then
+                return nil,
+                    {
+                        line = 1,
+                        raw = line,
+                        reason = "expected '" .. FORMAT_VERSION .. "' header, got '" .. line .. "'",
+                    }
+            end
+        elseif line ~= "" then
+            local section, key, value, reason = parse_waybar_line(line)
+            if not section then
+                return nil, { line = line_num, raw = line, reason = reason }
+            end
+            if result[section][key] ~= nil then
+                local prefix = section == "icons" and ICON_PREFIX or LABEL_PREFIX
+                return nil,
+                    {
+                        line = line_num,
+                        raw = line,
+                        reason = "duplicate key '" .. prefix .. key .. "'",
+                    }
+            end
+            result[section][key] = value
+        end
+    end
+    return result, nil
 end
 
 return Core

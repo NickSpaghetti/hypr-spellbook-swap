@@ -30,18 +30,6 @@ local unknown = core.waybar_state(mock_layout_config, "unknown")
 ok.eq(unknown.text, "?")
 ok.eq(unknown.tooltip, "Layout: unknown")
 
--- percent-encode reserved bytes only; valid names/layouts stay readable
-ok.eq(core.percent_encode("coding"), "coding")
-ok.eq(core.percent_encode("lua:grid"), "lua:grid")
-ok.eq(core.percent_encode("="), "%3D")
-ok.eq(core.percent_encode("%"), "%25")
-ok.eq(core.percent_decode("lua:grid"), "lua:grid")
-ok.eq(core.percent_decode("foo%3Dbar"), "foo=bar")
-ok.eq(core.percent_decode("%25"), "%")
-ok.eq(core.percent_decode("%"), nil)
-ok.eq(core.percent_decode("%3"), nil)
-ok.eq(core.percent_decode("%GG"), nil)
-
 ok.eq(core.valid_workspace_name("coding"), true)
 ok.eq(core.valid_workspace_name("Better anime"), true)
 ok.eq(core.valid_workspace_name("special:magic"), true)
@@ -77,47 +65,57 @@ ok.eq(put["name:5"], nil)
 ok.eq(core.path_is_safe("/tmp/hypr-spellbook-swap"), true)
 ok.eq(core.path_is_safe("/tmp/foo'bar"), false)
 
-local parsed, valid = core.parse_state(core.serialize_state({ ["id:2"] = "dwindle" }))
-ok.eq(parsed["id:2"], "dwindle")
-ok.eq(valid, true)
+-- v1 state format: round-trips and structured parse errors
+ok.eq(core.serialize_state({}), "v1\n")
+ok.eq(core.serialize_state({ ["bad-key"] = "dwindle" }), "v1\n")
 
-local mixed, mixed_valid = core.parse_state(core.serialize_state({
+local parsed, parse_err = core.parse_state(core.serialize_state({ ["id:2"] = "dwindle" }))
+ok.eq(parse_err, nil)
+ok.eq(parsed["id:2"], "dwindle")
+
+local mixed, mixed_err = core.parse_state(core.serialize_state({
     ["id:2"] = "dwindle",
     ["name:coding"] = "scrolling",
     ["name:browser"] = "lua:grid",
 }))
-ok.eq(mixed_valid, true)
+ok.eq(mixed_err, nil)
 ok.eq(mixed["id:2"], "dwindle")
 ok.eq(mixed["name:coding"], "scrolling")
 ok.eq(mixed["name:browser"], "lua:grid")
 
-local encoded_layout, encoded_ok = core.parse_state(core.serialize_state({ ["id:2"] = "100%" }))
-ok.eq(encoded_ok, true)
-ok.eq(encoded_layout["id:2"], "100%")
+local _, empty_err = core.parse_state("")
+ok.eq(empty_err.line, 1)
+local _, no_header = core.parse_state("id:2=dwindle\n")
+ok.eq(no_header.line, 1)
+local _, wrong_ver = core.parse_state("v2\nid:2=dwindle\n")
+ok.eq(wrong_ver.line, 1)
+local _, crlf_err = core.parse_state("v1\r\nid:2=dwindle\r\n")
+ok.eq(crlf_err.line, 1)
+local _, invalid = core.parse_state("v1\nnot-state\n")
+ok.eq(invalid.line, 2)
+local _, untagged = core.parse_state("v1\n2=dwindle\n")
+ok.eq(untagged.line, 2)
+local _, bad_id = core.parse_state("v1\nid:0=dwindle\n")
+ok.eq(bad_id.line, 2)
+local _, neg_id = core.parse_state("v1\nid:-1=dwindle\n")
+ok.eq(neg_id.line, 2)
+local _, sci_id = core.parse_state("v1\nid:1e2=dwindle\n")
+ok.eq(sci_id.line, 2)
+local _, selector_name = core.parse_state("v1\nname:w[tv1]=dwindle\n")
+ok.eq(selector_name.line, 2)
+local _, monitor_name = core.parse_state("v1\nname:m:desc:x=dwindle\n")
+ok.eq(monitor_name.line, 2)
+local _, relative_name = core.parse_state("v1\nname:+1=dwindle\n")
+ok.eq(relative_name.line, 2)
+local _, prefix_name = core.parse_state("v1\nname:n[s:a]=dwindle\n")
+ok.eq(prefix_name.line, 2)
+local _, dup_err = core.parse_state("v1\nid:2=dwindle\nid:2=scrolling\n")
+ok.eq(dup_err.line, 3)
+ok.eq(dup_err.reason, "duplicate key 'id:2'")
+ok.eq(core.format_parse_error("/tmp/layouts", dup_err), "/tmp/layouts:3: duplicate key 'id:2'")
 
-local _, invalid = core.parse_state("not-state\n")
-ok.eq(invalid, false)
-local _, untagged = core.parse_state("2=dwindle\n")
-ok.eq(untagged, false)
-local _, bad_id = core.parse_state("id:0=dwindle\n")
-ok.eq(bad_id, false)
-local _, neg_id = core.parse_state("id:-1=dwindle\n")
-ok.eq(neg_id, false)
-local _, sci_id = core.parse_state("id:1e2=dwindle\n")
-ok.eq(sci_id, false)
-local _, selector_name = core.parse_state("name:w[tv1]=dwindle\n")
-ok.eq(selector_name, false)
-local _, monitor_name = core.parse_state("name:m:desc:x=dwindle\n")
-ok.eq(monitor_name, false)
-local _, relative_name = core.parse_state("name:+1=dwindle\n")
-ok.eq(relative_name, false)
-local _, prefix_name = core.parse_state("name:n[s:a]=dwindle\n")
-ok.eq(prefix_name, false)
-local _, encoded_eq = core.parse_state("name:foo%3Dbar=dwindle\n")
-ok.eq(encoded_eq, false)
-
-local special_parsed, special_ok = core.parse_state("name:special:magic=scrolling\n")
-ok.eq(special_ok, true)
+local special_parsed, special_err = core.parse_state("v1\nname:special:magic=scrolling\n")
+ok.eq(special_err, nil)
 ok.eq(special_parsed["name:special:magic"], "scrolling")
 
 local filtered, state_dropped =
@@ -146,15 +144,25 @@ ok.eq(kept[3], "lua:grid")
 ok.eq(#dropped, 1)
 ok.eq(dropped[1], "lua:nope")
 
--- serialize_config round-trips icons/labels (persisted for the waybar emit)
-local dumped = core.serialize_config({
+-- serialize_waybar_config / parse_waybar_config round-trip icons/labels as v1 data
+local dumped, ser_err = core.serialize_waybar_config({
     icons = { ["lua:grid"] = "\238\164\132", scrolling = "S" },
-    labels = { scrolling = "Scrolling" },
+    labels = { scrolling = "Scrolling = 1" },
 })
-local roundtrip = (loadstring or load)(dumped)()
+ok.eq(ser_err, nil)
+local roundtrip, rt_err = core.parse_waybar_config(dumped)
+ok.eq(rt_err, nil)
 ok.eq(roundtrip.icons["lua:grid"], "\238\164\132")
 ok.eq(roundtrip.icons.scrolling, "S")
-ok.eq(roundtrip.labels.scrolling, "Scrolling")
+ok.eq(roundtrip.labels.scrolling, "Scrolling = 1")
+
+local _, wb_no_header = core.parse_waybar_config("icon:dwindle=D\n")
+ok.eq(wb_no_header.line, 1)
+local _, wb_dup = core.parse_waybar_config("v1\nicon:dwindle=D\nicon:dwindle=X\n")
+ok.eq(wb_dup.line, 3)
+ok.eq(wb_dup.reason, "duplicate key 'icon:dwindle'")
+local _, wb_bad_val = core.serialize_waybar_config({ icons = {}, labels = { a = "bad\nline" } })
+ok.eq(wb_bad_val ~= nil, true)
 
 -- icon_and_label: glyph + label, falling back to "?" and the raw name
 local mock = { icons = { dwindle = "D" }, labels = { dwindle = "Dwindle" } }
@@ -165,16 +173,31 @@ local micon, mlabel = core.icon_and_label(mock, "mystery")
 ok.eq(micon, "?")
 ok.eq(mlabel, "mystery")
 
+-- shell_quote and valid_waybar_signal protect /bin/sh -c command strings
+ok.eq(core.shell_quote("Dwindle"), "'Dwindle'")
+ok.eq(core.shell_quote("it's $5 $(id)"), "'it'\\''s $5 $(id)'")
+ok.eq(core.valid_waybar_signal(8), true)
+ok.eq(core.valid_waybar_signal(0), true)
+ok.eq(core.valid_waybar_signal(30), true)
+ok.eq(core.valid_waybar_signal(-1), false)
+ok.eq(core.valid_waybar_signal(31), false)
+ok.eq(core.valid_waybar_signal(8.5), false)
+ok.eq(core.valid_waybar_signal("8; id"), false)
+
 -- notify-send body is the label only. The PUA glyph is a Waybar/font thing;
 -- swaync will not load hypr-spellbook-swap-layouts, so putting it next to the
 -- name is a tofu box. -i is the image; omitted when no file was installed.
 ok.eq(
     core.notify_send_cmd("Dwindle"),
-    'notify-send -t 1500 -a hypr-spellbook-swap "Layout" "Dwindle"'
+    "notify-send -t 1500 -a hypr-spellbook-swap 'Layout' 'Dwindle'"
 )
 ok.eq(
     core.notify_send_cmd("Dwindle", "'/tmp/dwindle.svg'"),
-    'notify-send -t 1500 -a hypr-spellbook-swap -i \'/tmp/dwindle.svg\' "Layout" "Dwindle"'
+    "notify-send -t 1500 -a hypr-spellbook-swap -i '/tmp/dwindle.svg' 'Layout' 'Dwindle'"
+)
+ok.eq(
+    core.notify_send_cmd('Costs $5 "ok" $(id)'),
+    "notify-send -t 1500 -a hypr-spellbook-swap 'Layout' 'Costs $5 \"ok\" $(id)'"
 )
 
 ok.done()

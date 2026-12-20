@@ -46,7 +46,11 @@ local sb = dofile(repo .. "/src/init.lua")
 -- registers the bundled custom layouts by default. So under `make verify`
 -- (SBS_E2E unset) disable registration with register = {}; the nested run
 -- (run-nested.sh sets SBS_E2E=1) uses the default and registers the grid layout.
-local opts = { state_dir = repo .. "/test/.state" }
+local state_dir = os.getenv("SBS_STATE_DIR")
+if not state_dir or state_dir == "" then
+    state_dir = repo .. "/test/.state"
+end
+local opts = { state_dir = state_dir }
 if os.getenv("SBS_E2E") ~= "1" then
     opts.register = {}
 end

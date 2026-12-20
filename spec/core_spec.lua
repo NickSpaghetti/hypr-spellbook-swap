@@ -14,11 +14,22 @@ ok.eq(core.next_layout(mock_layout_config, "scrolling"), "dwindle")
 ok.eq(core.next_layout(mock_layout_config, "dwindle"), "lua:grid")
 ok.eq(core.next_layout(mock_layout_config, "grid"), "scrolling") -- wrap; custom layout reported bare
 ok.eq(core.next_layout(mock_layout_config, "unknown"), "scrolling") -- unknown -> default
-ok.eq(core.match_key(mock_layout_config.cycle, "grid"), "lua:grid")
+local matched_name, matched_pos = core.match_key(mock_layout_config.cycle, "grid")
+ok.eq(matched_name, "lua:grid")
+ok.eq(matched_pos, 3)
+-- duplicate entries advance from the first match (single-pass consistency)
+ok.eq(
+    core.next_layout(
+        { default = "scrolling", cycle = { "dwindle", "master", "dwindle" } },
+        "dwindle"
+    ),
+    "master"
+)
 ok.eq(core.resolve_flag(nil, nil), false)
 ok.eq(core.resolve_flag(true, false), true)
 ok.eq(core.resolve_flag(nil, true), true)
 ok.eq(core.icon_key(mock_layout_config, "grid"), "lua:grid")
+ok.eq(core.icon_key({}, "grid"), "lua:grid")
 
 -- waybar_state returns a plain table (the edge serializes it to JSON, C4)
 local waybar = core.waybar_state(mock_layout_config, "dwindle")

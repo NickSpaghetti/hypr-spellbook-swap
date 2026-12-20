@@ -13,8 +13,10 @@ ok.eq(waybar.encode({ b = "2", a = "1" }), '{"a":"1","b":"2"}')
 -- string escaping: backslash escaped before quote, both survive
 ok.eq(waybar.encode({ text = 'a"b\\c' }), '{"text":"a\\"b\\\\c"}')
 
--- control characters use their short escapes (real tab -> \t)
+-- control characters use their short escapes (real tab -> \t) or \uXXXX
 ok.eq(waybar.encode({ text = "tab\there" }), '{"text":"tab\\there"}')
+ok.eq(waybar.encode({ text = "a\0b\31c" }), '{"text":"a\\u0000b\\u001fc"}')
+ok.eq(waybar.encode({ text = "plain ascii" }), '{"text":"plain ascii"}')
 
 local function run_cmd(cmd)
     local out_file = os.tmpname()

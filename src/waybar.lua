@@ -9,30 +9,43 @@
 local Waybar = {}
 
 local SHORT_ESCAPES = {
-    ['"'] = '\\"',
-    ["\\"] = "\\\\",
-    ["\b"] = "\\b",
-    ["\f"] = "\\f",
-    ["\n"] = "\\n",
-    ["\r"] = "\\r",
-    ["\t"] = "\\t",
+    [string.byte('"')] = '\\"',
+    [string.byte("\\")] = "\\\\",
+    [string.byte("\b")] = "\\b",
+    [string.byte("\f")] = "\\f",
+    [string.byte("\n")] = "\\n",
+    [string.byte("\r")] = "\\r",
+    [string.byte("\t")] = "\\t",
 }
 
--- Quote + escape a Lua string as a JSON string, walking it byte by byte (no
--- pattern matching). "\\" is handled via the table, so backslashes are escaped
--- before quotes; remaining control characters fall back to \uXXXX.
+-- Quote + escape a Lua string as a JSON string, scanning bytes with a lookup
+-- table (no pattern matching). Strings without escapable bytes take the zero
+-- intermediate allocation path.
 local function escape_string(str)
-    local out = {}
+    local out = nil
+    local run_start = 1
     for offset = 1, #str do
-        local char = str:sub(offset, offset)
-        local short = SHORT_ESCAPES[char]
-        if short then
-            out[#out + 1] = short
-        elseif char < " " then
-            out[#out + 1] = string.format("\\u%04x", string.byte(char))
-        else
-            out[#out + 1] = char
+        local byte = string.byte(str, offset)
+        local replacement = SHORT_ESCAPES[byte]
+        if not replacement and byte < 32 then
+            replacement = string.format("\\u%04x", byte)
         end
+        if replacement then
+            if not out then
+                out = {}
+            end
+            if offset > run_start then
+                out[#out + 1] = str:sub(run_start, offset - 1)
+            end
+            out[#out + 1] = replacement
+            run_start = offset + 1
+        end
+    end
+    if not out then
+        return '"' .. str .. '"'
+    end
+    if run_start <= #str then
+        out[#out + 1] = str:sub(run_start)
     end
     return '"' .. table.concat(out) .. '"'
 end

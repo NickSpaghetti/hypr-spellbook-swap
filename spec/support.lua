@@ -16,7 +16,9 @@ function M.eq(got, want)
     if got == want then
         passed = passed + 1
     else
-        failures[#failures + 1] = string.format("expected %s, got %s", show(want), show(got))
+        local info = debug.getinfo(2, "Sl")
+        local loc = info and string.format("%s:%d: ", info.short_src, info.currentline) or ""
+        failures[#failures + 1] = string.format("%sexpected %s, got %s", loc, show(want), show(got))
     end
 end
 

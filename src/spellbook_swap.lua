@@ -313,6 +313,24 @@ local function set_active(ctx, layout)
     return true
 end
 
+local function reset_active(ctx)
+    local workspace = active_workspace(ctx)
+    if not workspace then
+        ctx.warn("no active workspace; reset skipped")
+        return false
+    end
+    if core.clear_saved(ctx.state, workspace) then
+        persist(ctx)
+    end
+    local default_layout = ctx.config.default
+    apply_to_object(ctx, workspace, default_layout)
+    if ctx.notify then
+        announce(ctx, default_layout)
+    end
+    signal_waybar(ctx)
+    return true
+end
+
 local function restore_sticky_state(ctx)
     if ctx.state_ok then
         local loaded, load_err = read_state(ctx.state_file)
@@ -508,11 +526,16 @@ function Swap.setup(opts)
         return set_active(ctx, layout)
     end
 
-    -- Same closures as the keybinds. Waybar on-click / on-click-right reach
-    -- them with `hyprctl eval 'require("hypr-spellbook-swap").cycle()'`.
+    local function reset()
+        return reset_active(ctx)
+    end
+
+    -- Same closures as the keybinds. Waybar on-click / on-click-right /
+    -- on-click-middle reach them via `hyprctl eval`.
     Swap.cycle = cycle
     Swap.cycle_prev = cycle_prev
     Swap.set = set
+    Swap.reset = reset
 
     -- Runtime layout changes are dropped on reload, so re-apply saved layouts on
     -- setup when sticky is enabled. Named entries with no live object stay pending.
@@ -529,6 +552,11 @@ function Swap.setup(opts)
     if prev_key then
         local prev_modifier = opts.prev_mod or config.prev_mod or (modifier .. " + ALT")
         hl.bind(prev_modifier .. " + " .. prev_key, cycle_prev)
+    end
+    local reset_key = opts.reset_key or config.reset_key
+    if reset_key then
+        local reset_modifier = opts.reset_mod or config.reset_mod or (modifier .. " + CTRL + ALT")
+        hl.bind(reset_modifier .. " + " .. reset_key, reset)
     end
     if sticky then
         -- Re-apply after Hyprland creates or activates a window, since the

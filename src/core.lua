@@ -309,6 +309,28 @@ function Core.put_saved(state, workspace, layout)
     return key
 end
 
+function Core.clear_saved(state, workspace)
+    if not state or not workspace then
+        return false
+    end
+    local removed = false
+    if workspace.id ~= nil then
+        local id_k = Core.id_key(workspace.id)
+        if state[id_k] ~= nil then
+            state[id_k] = nil
+            removed = true
+        end
+    end
+    if type(workspace.name) == "string" and workspace.name ~= "" then
+        local name_k = Core.name_key(workspace.name)
+        if state[name_k] ~= nil then
+            state[name_k] = nil
+            removed = true
+        end
+    end
+    return removed
+end
+
 -- Reject state_dir values that would break single-quoting into mkdir/chmod.
 function Core.path_is_safe(path)
     if type(path) ~= "string" or path == "" then

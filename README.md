@@ -67,7 +67,8 @@ This step is optional. Add `"custom/hypr-spellbook-swap"` to a modules list in `
     "escape": true,
     "format": "{}",
     "on-click": "hypr-spellbook-swap-cycle",
-    "on-click-right": "hypr-spellbook-swap-cycle prev"
+    "on-click-right": "hypr-spellbook-swap-cycle prev",
+    "on-click-middle": "hypr-spellbook-swap-cycle reset"
 }
 ```
 
@@ -99,6 +100,8 @@ Pass options to `sb.setup{...}` in your `hyprland.lua`. `sb.setup` is where your
 | `key` | `"L"` | Key for the cycle bind. |
 | `prev_mod` | `mod .. " + ALT"` | Modifier for the optional reverse cycle bind. |
 | `prev_key` | unset | Key for the optional reverse cycle bind (`sb.cycle_prev()`). Not bound unless set. |
+| `reset_mod` | `mod .. " + CTRL + ALT"` | Modifier for the optional workspace reset bind. |
+| `reset_key` | unset | Key for the optional workspace reset bind (`sb.reset()`). Unsticks the active workspace and applies `default`. Not bound unless set. |
 | `waybar_signal` | `8` | Real time signal used to refresh Waybar via `pkill -RTMIN+N waybar`. Match the module `"signal"`. |
 | `register` | the bundled `grid` provider | Custom Lua layout providers in the form `{ name = { recalculate = fn } }`. Defaults to the bundled providers so `lua:grid` works. Pass `{}` to register none, or your own table to replace. |
 | `extra_layouts` | `{}` | Additional `lua:` layout names to accept as valid, for custom layouts registered outside this module. Built-in and plugin names need no declaration. |

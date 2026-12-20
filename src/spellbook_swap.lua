@@ -276,19 +276,41 @@ local function verify_applied(ctx, target, requested)
     end, { timeout = 100, type = "repeat" })
 end
 
-local function cycle_active(ctx)
+local function switch_active(ctx, workspace, layout)
+    apply_to_object(ctx, workspace, layout)
+    if ctx.notify then
+        announce(ctx, layout)
+    end
+    signal_waybar(ctx)
+    verify_applied(ctx, workspace, layout)
+end
+
+local function cycle_active(ctx, step_fn)
     local workspace = active_workspace(ctx)
     if not workspace then
         ctx.warn("no active workspace; cycle skipped")
         return
     end
-    local next_layout = core.next_layout(ctx.config, workspace.tiled_layout)
-    apply_to_object(ctx, workspace, next_layout)
-    if ctx.notify then
-        announce(ctx, next_layout)
+    switch_active(ctx, workspace, step_fn(ctx.config, workspace.tiled_layout))
+end
+
+local function set_active(ctx, layout)
+    if type(layout) ~= "string" or layout == "" then
+        ctx.warn("set requires a non-empty layout name")
+        return false
     end
-    signal_waybar(ctx)
-    verify_applied(ctx, workspace, next_layout)
+    local resolved = core.match_key(ctx.config.cycle, layout) or layout
+    if core.is_lua_layout(resolved) and not ctx.valid_lua[resolved] then
+        ctx.warn("custom layout '" .. resolved .. "' is not registered; set skipped")
+        return false
+    end
+    local workspace = active_workspace(ctx)
+    if not workspace then
+        ctx.warn("no active workspace; set skipped")
+        return false
+    end
+    switch_active(ctx, workspace, resolved)
+    return true
 end
 
 local function restore_sticky_state(ctx)
@@ -463,6 +485,7 @@ function Swap.setup(opts)
         hl = hl,
         warn = warn,
         config = config,
+        valid_lua = valid_lua,
         notify = notify,
         engine = engine,
         signal = signal,
@@ -474,12 +497,22 @@ function Swap.setup(opts)
     }
 
     local function cycle()
-        cycle_active(ctx)
+        cycle_active(ctx, core.next_layout)
     end
 
-    -- Same closure as the keybind. Waybar on-click reaches it with
-    -- `hyprctl eval 'require("hypr-spellbook-swap").cycle()'`.
+    local function cycle_prev()
+        cycle_active(ctx, core.prev_layout)
+    end
+
+    local function set(layout)
+        return set_active(ctx, layout)
+    end
+
+    -- Same closures as the keybinds. Waybar on-click / on-click-right reach
+    -- them with `hyprctl eval 'require("hypr-spellbook-swap").cycle()'`.
     Swap.cycle = cycle
+    Swap.cycle_prev = cycle_prev
+    Swap.set = set
 
     -- Runtime layout changes are dropped on reload, so re-apply saved layouts on
     -- setup when sticky is enabled. Named entries with no live object stay pending.
@@ -492,6 +525,11 @@ function Swap.setup(opts)
     end
 
     hl.bind(modifier .. " + " .. bind_key, cycle)
+    local prev_key = opts.prev_key or config.prev_key
+    if prev_key then
+        local prev_modifier = opts.prev_mod or config.prev_mod or (modifier .. " + ALT")
+        hl.bind(prev_modifier .. " + " .. prev_key, cycle_prev)
+    end
     if sticky then
         -- Re-apply after Hyprland creates or activates a window, since the
         -- default layout can replace the startup rule during app launch.

@@ -40,6 +40,15 @@ function Core.next_layout(config, tiled_layout)
     return config.cycle[(index % #config.cycle) + 1]
 end
 
+function Core.prev_layout(config, tiled_layout)
+    local current, index = Core.match_key(config.cycle, tiled_layout)
+    if not current then
+        return config.default
+    end
+    local count = #config.cycle
+    return config.cycle[((index - 2) % count) + 1]
+end
+
 function Core.resolve_flag(option_value, config_value)
     if option_value ~= nil then
         return option_value

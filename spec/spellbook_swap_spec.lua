@@ -503,5 +503,43 @@ ok.eq(fast_file:read("*a"), "v1\nid:2=dwindle\n")
 fast_file:close()
 os.execute('rm -rf "' .. fast_dir .. '"')
 
+-- 22) cycle_prev() steps backward through the cycle and wraps; prev_key binds it
+local prev_calls = fake_hl("scrolling", true)
+sb.setup({
+    hl = prev_calls.hl,
+    layouts = mock_layout_config,
+    state_dir = shared_dir,
+    prev_key = "L",
+    notify = false,
+})
+ok.eq(#prev_calls.binds, 2)
+ok.eq(prev_calls.binds[2].combo, "SUPER + ALT + L")
+ok.eq(sb.cycle_prev, prev_calls.binds[2].fn)
+sb.cycle_prev() -- scrolling -> lua:grid (wrap backward)
+ok.eq(last(prev_calls.rules).layout, "lua:grid")
+sb.cycle_prev() -- lua:grid -> dwindle
+ok.eq(last(prev_calls.rules).layout, "dwindle")
+
+-- 23) set() switches directly to a named layout, resolves bare custom names,
+--     and rejects empty or unregistered lua: layouts with a warning
+local set_warns = {}
+local set_calls = fake_hl("scrolling", true)
+sb.setup({
+    hl = set_calls.hl,
+    warn = function(m)
+        set_warns[#set_warns + 1] = m
+    end,
+    layouts = mock_layout_config,
+    state_dir = shared_dir,
+    notify = false,
+})
+ok.eq(sb.set("grid"), true) -- bare custom name resolves to lua:grid
+ok.eq(last(set_calls.rules).layout, "lua:grid")
+ok.eq(sb.set("master"), true) -- built-in outside cycle still allowed
+ok.eq(last(set_calls.rules).layout, "master")
+ok.eq(sb.set(""), false)
+ok.eq(sb.set("lua:nope"), false)
+ok.eq(#set_warns, 2)
+
 os.execute('rm -rf "' .. shared_dir .. '" "' .. sticky_dir .. '"')
 ok.done()

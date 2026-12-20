@@ -84,7 +84,7 @@ verify: ## Validate test/hyprland.lua through Hyprland
 # continuations into one line, so a # would comment out everything after it.
 # (This is why the notes above are here rather than beside each command.)
 verify-nix: ## Verify against upstream Hyprland in Docker
-	docker run --rm --security-opt no-new-privileges -e GH_TOKEN -v "$(CURDIR)":/workspace:ro -w /workspace nixos/nix:latest sh -c '\
+	docker run --rm --security-opt no-new-privileges -e GH_TOKEN -v "$(CURDIR)":/workspace:ro -w /workspace nixos/nix@sha256:c6d705b3a31501522d4492c4c136d785618a593ea0f30a6be1cbf3e5d8e0fc90 sh -c '\
 		if [ -n "$$GH_TOKEN" ]; then \
 			mkdir -p /etc/nix && \
 			printf "access-tokens = github.com=%s\n" "$$GH_TOKEN" >> /etc/nix/nix.conf; \

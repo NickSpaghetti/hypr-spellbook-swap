@@ -107,13 +107,245 @@ local function write_atomic(path, temp_path, content, warn)
     return true
 end
 
+local function read_state(path)
+    local file, open_err, errno = io.open(path, "r")
+    if not file then
+        if errno == ENOENT then
+            return nil, nil, true
+        end
+        return nil, path .. ": " .. tostring(open_err), false
+    end
+    local content, read_err = file:read("*a")
+    file:close()
+    if content == nil then
+        return nil, path .. ": " .. tostring(read_err), false
+    end
+    local parsed, parse_err = core.parse_state(content)
+    if parse_err then
+        return nil, core.format_parse_error(path, parse_err), false
+    end
+    return parsed, nil, false
+end
+
+-- Apply using a string we formatted from a live object or a parsed id, never
+-- a raw file field. Numeric IDs only; special workspaces use the object's
+-- config_name because negative IDs are relative selectors in Hyprland.
+local function apply_to_object(ctx, workspace, layout)
+    if core.is_positive_workspace_id(workspace.id) then
+        ctx.hl.workspace_rule({ workspace = tostring(workspace.id), layout = layout })
+        return
+    end
+    if workspace.special then
+        local selector = workspace.config_name or workspace.name
+        if selector then
+            ctx.hl.workspace_rule({ workspace = selector, layout = layout })
+        end
+    end
+end
+
+local function apply_id(ctx, id, layout)
+    ctx.hl.workspace_rule({ workspace = tostring(id), layout = layout })
+end
+
+local function active_workspace(ctx)
+    if ctx.hl.get_active_special_workspace then
+        local special = ctx.hl.get_active_special_workspace()
+        if special then
+            return special
+        end
+    end
+    return ctx.hl.get_active_workspace()
+end
+
+local function live_workspaces(ctx)
+    if ctx.hl.get_workspaces then
+        return ctx.hl.get_workspaces() or {}
+    end
+    return {}
+end
+
+local function find_workspace_by_key(ctx, want)
+    for _, workspace in ipairs(live_workspaces(ctx)) do
+        if core.persist_key(workspace) == want then
+            return workspace
+        end
+    end
+    local active = active_workspace(ctx)
+    if active and core.persist_key(active) == want then
+        return active
+    end
+    return nil
+end
+
+local function find_named_workspace(ctx, name)
+    local found = nil
+    local count = 0
+    for _, workspace in ipairs(live_workspaces(ctx)) do
+        if workspace.name == name then
+            count = count + 1
+            found = workspace
+        end
+    end
+    return found, count
+end
+
+local function persist(ctx)
+    if not ctx.state_ok then
+        return
+    end
+    write_atomic(ctx.state_file, ctx.state_temp_file, core.serialize_state(ctx.state), ctx.warn)
+end
+
+local function save_layout(ctx, workspace, layout)
+    core.put_saved(ctx.state, workspace, layout)
+    persist(ctx)
+end
+
+local function signal_waybar(ctx)
+    ctx.hl.exec_cmd("pkill -RTMIN+" .. ctx.signal .. " waybar")
+end
+
+local function restore_workspace(ctx, workspace)
+    if not workspace then
+        return false
+    end
+    local saved = core.saved_layout(ctx.state, workspace)
+    if not saved then
+        return false
+    end
+    local name = workspace.name
+    if type(name) == "string" and ctx.state[core.name_key(name)] == saved then
+        local _, count = find_named_workspace(ctx, name)
+        if ctx.hl.get_workspaces and count > 1 then
+            ctx.warn("workspace name '" .. name .. "' matches more than one workspace; skipped")
+            return false
+        end
+    end
+    if not core.layout_matches(saved, workspace.tiled_layout) then
+        apply_to_object(ctx, workspace, saved)
+        return true
+    end
+    return false
+end
+
+local function announce(ctx, layout)
+    local _, label = core.icon_and_label(ctx.config, layout)
+    if ctx.engine == "sway" then
+        local file = notify_icon_file[core.icon_key(ctx.config, layout)]
+        local image
+        if file and ctx.home and ctx.home ~= "" then
+            local path = ctx.home .. "/.local/share/hypr-spellbook-swap/icons/" .. file
+            if core.path_is_safe(path) then
+                image = quoted_path(path)
+            end
+        end
+        ctx.hl.exec_cmd(core.notify_send_cmd(label, image))
+    else
+        ctx.hl.notification.create({ text = label, icon = "ok", timeout = 1500 })
+    end
+end
+
+-- Runtime backstop: layout changes apply asynchronously, so after a short
+-- delay read back the actual layout. If it differs from what we asked for,
+-- Hyprland fell back (the name was not really available) -- warn.
+local function verify_applied(ctx, target, requested)
+    if not ctx.hl.timer then
+        save_layout(ctx, target, requested)
+        return
+    end
+    local want = core.persist_key(target)
+    local timer
+    timer = ctx.hl.timer(function()
+        if timer and timer.set_enabled then
+            timer:set_enabled(false)
+        end
+        local workspace = find_workspace_by_key(ctx, want)
+        if workspace then
+            if core.layout_matches(requested, workspace.tiled_layout) then
+                save_layout(ctx, workspace, requested)
+            else
+                ctx.warn(
+                    "layout '"
+                        .. requested
+                        .. "' did not apply (now '"
+                        .. tostring(workspace.tiled_layout)
+                        .. "'); is it available?"
+                )
+            end
+        end
+    end, { timeout = 100, type = "repeat" })
+end
+
+local function cycle_active(ctx)
+    local workspace = active_workspace(ctx)
+    if not workspace then
+        ctx.warn("no active workspace; cycle skipped")
+        return
+    end
+    local next_layout = core.next_layout(ctx.config, workspace.tiled_layout)
+    apply_to_object(ctx, workspace, next_layout)
+    if ctx.notify then
+        announce(ctx, next_layout)
+    end
+    signal_waybar(ctx)
+    verify_applied(ctx, workspace, next_layout)
+end
+
+local function restore_sticky_state(ctx)
+    if ctx.state_ok then
+        local loaded, load_err = read_state(ctx.state_file)
+        if loaded then
+            ctx.state = loaded
+        else
+            if load_err then
+                ctx.warn("ignoring invalid sticky state: " .. load_err)
+            end
+            local recovered, rec_err, rec_missing = read_state(ctx.state_temp_file)
+            if recovered then
+                ctx.state = recovered
+                local renamed, rename_err = os.rename(ctx.state_temp_file, ctx.state_file)
+                if renamed then
+                    chmod_file(ctx.state_file, "0600")
+                else
+                    ctx.warn("could not promote recovered state file: " .. tostring(rename_err))
+                end
+            elseif rec_err and not rec_missing then
+                ctx.warn("ignoring invalid temp sticky state: " .. rec_err)
+            end
+        end
+    end
+    local filtered, invalid_workspaces = core.filter_state(ctx.state, ctx.config.cycle)
+    ctx.state = filtered
+    for _, key in ipairs(invalid_workspaces) do
+        ctx.warn("saved layout for workspace " .. key .. " is no longer configured; removed")
+    end
+    if #invalid_workspaces > 0 then
+        persist(ctx)
+    end
+    for key, layout in pairs(ctx.state) do
+        local kind, identity = core.state_kind(key)
+        if kind == "id" then
+            apply_id(ctx, tonumber(identity), layout)
+        elseif kind == "name" then
+            local workspace, count = find_named_workspace(ctx, identity)
+            if count > 1 then
+                ctx.warn(
+                    "workspace name '" .. identity .. "' matches more than one workspace; skipped"
+                )
+            elseif workspace then
+                apply_to_object(ctx, workspace, layout)
+            end
+        end
+    end
+end
+
 function Swap.setup(opts)
     opts = opts or {}
 
     -- Hyprland injects `hl` as a global into the config runtime, and required
     -- modules share it. Default to that global; opts.hl overrides it (used by
     -- the tests, and available for advanced setups).
-    local hl = opts.hl or hl
+    local hl = opts.hl or _G.hl
     assert(
         hl,
         "hypr-spellbook-swap needs the Hyprland hl API: load it from a Hyprland Lua config, or pass opts.hl"
@@ -182,9 +414,6 @@ function Swap.setup(opts)
     else
         state_ok = true
     end
-    local state_file = state_ok and (state_dir .. "/layouts") or nil
-    local state_temp_file = state_ok and (state_file .. ".tmp") or nil
-    local state = {} -- tagged key ("id:2" / "name:coding") -> layout name
 
     -- Register custom Lua layouts. Defaults to the bundled providers so the
     -- default cycle's "lua:grid" works out of the box. Pass register = {} to
@@ -229,206 +458,23 @@ function Swap.setup(opts)
         end
     end
 
-    -- Apply using a string we formatted from a live object or a parsed id, never
-    -- a raw file field. Numeric IDs only; special workspaces use the object's
-    -- config_name because negative IDs are relative selectors in Hyprland.
-    local function apply_to_object(workspace, layout)
-        if core.is_positive_workspace_id(workspace.id) then
-            hl.workspace_rule({ workspace = tostring(workspace.id), layout = layout })
-            return
-        end
-        if workspace.special then
-            local selector = workspace.config_name or workspace.name
-            if selector then
-                hl.workspace_rule({ workspace = selector, layout = layout })
-            end
-        end
-    end
-
-    local function apply_id(id, layout)
-        hl.workspace_rule({ workspace = tostring(id), layout = layout })
-    end
-
-    local function active_workspace()
-        if hl.get_active_special_workspace then
-            local special = hl.get_active_special_workspace()
-            if special then
-                return special
-            end
-        end
-        return hl.get_active_workspace()
-    end
-
-    local function live_workspaces()
-        if hl.get_workspaces then
-            return hl.get_workspaces() or {}
-        end
-        return {}
-    end
-
-    local function find_workspace_by_key(want)
-        for _, workspace in ipairs(live_workspaces()) do
-            if core.persist_key(workspace) == want then
-                return workspace
-            end
-        end
-        local active = active_workspace()
-        if active and core.persist_key(active) == want then
-            return active
-        end
-        return nil
-    end
-
-    local function name_match_count(name)
-        local count = 0
-        for _, workspace in ipairs(live_workspaces()) do
-            if workspace.name == name then
-                count = count + 1
-            end
-        end
-        return count
-    end
-
-    local function unique_named(name)
-        local found = nil
-        local count = 0
-        for _, workspace in ipairs(live_workspaces()) do
-            if workspace.name == name then
-                count = count + 1
-                found = workspace
-            end
-        end
-        if count > 1 then
-            warn("workspace name '" .. name .. "' matches more than one workspace; skipped")
-            return nil
-        end
-        return found
-    end
-
-    local function persist()
-        if not state_ok then
-            return
-        end
-        write_atomic(state_file, state_temp_file, core.serialize_state(state), warn)
-    end
-
-    local function save_layout(workspace, layout)
-        core.put_saved(state, workspace, layout)
-        persist()
-    end
-
-    local function read_state(path)
-        local file, open_err, errno = io.open(path, "r")
-        if not file then
-            if errno == ENOENT then
-                return nil, nil, true
-            end
-            return nil, path .. ": " .. tostring(open_err), false
-        end
-        local content, read_err = file:read("*a")
-        file:close()
-        if content == nil then
-            return nil, path .. ": " .. tostring(read_err), false
-        end
-        local parsed, parse_err = core.parse_state(content)
-        if parse_err then
-            return nil, core.format_parse_error(path, parse_err), false
-        end
-        return parsed, nil, false
-    end
-
-    local function signal_waybar()
-        hl.exec_cmd("pkill -RTMIN+" .. signal .. " waybar")
-    end
-
-    local function restore_workspace(workspace)
-        if not workspace then
-            return false
-        end
-        local saved = core.saved_layout(state, workspace)
-        if not saved then
-            return false
-        end
-        local name = workspace.name
-        if type(name) == "string" and state[core.name_key(name)] == saved then
-            if hl.get_workspaces and name_match_count(name) > 1 then
-                warn("workspace name '" .. name .. "' matches more than one workspace; skipped")
-                return false
-            end
-        end
-        if not core.match_key({ saved }, workspace.tiled_layout) then
-            apply_to_object(workspace, saved)
-            return true
-        end
-        return false
-    end
-
-    local function restore_active(workspace)
-        restore_workspace(workspace or hl.get_active_workspace())
-        signal_waybar()
-    end
-
-    local function announce(layout)
-        local _, label = core.icon_and_label(config, layout)
-        if engine == "sway" then
-            local file = notify_icon_file[core.icon_key(config, layout)]
-            local image
-            if file and home and home ~= "" then
-                local path = home .. "/.local/share/hypr-spellbook-swap/icons/" .. file
-                if core.path_is_safe(path) then
-                    image = quoted_path(path)
-                end
-            end
-            hl.exec_cmd(core.notify_send_cmd(label, image))
-        else
-            hl.notification.create({ text = label, icon = "ok", timeout = 1500 })
-        end
-    end
-
-    -- Runtime backstop: layout changes apply asynchronously, so after a short
-    -- delay read back the actual layout. If it differs from what we asked for,
-    -- Hyprland fell back (the name was not really available) -- warn.
-    local function verify_applied(target, requested)
-        if not hl.timer then
-            save_layout(target, requested)
-            return
-        end
-        local want = core.persist_key(target)
-        local timer
-        timer = hl.timer(function()
-            if timer and timer.set_enabled then
-                timer:set_enabled(false)
-            end
-            local workspace = find_workspace_by_key(want)
-            if workspace then
-                if core.match_key({ requested }, workspace.tiled_layout) then
-                    save_layout(workspace, requested)
-                else
-                    warn(
-                        "layout '"
-                            .. requested
-                            .. "' did not apply (now '"
-                            .. tostring(workspace.tiled_layout)
-                            .. "'); is it available?"
-                    )
-                end
-            end
-        end, { timeout = 100, type = "repeat" })
-    end
+    local state_file = state_ok and (state_dir .. "/layouts") or nil
+    local ctx = {
+        hl = hl,
+        warn = warn,
+        config = config,
+        notify = notify,
+        engine = engine,
+        signal = signal,
+        home = home,
+        state_ok = state_ok,
+        state_file = state_file,
+        state_temp_file = state_ok and (state_file .. ".tmp") or nil,
+        state = {}, -- tagged key ("id:2" / "name:coding") -> layout name
+    }
 
     local function cycle()
-        local workspace = active_workspace()
-        if not workspace then
-            warn("no active workspace; cycle skipped")
-            return
-        end
-        local next_layout = core.next_layout(config, workspace.tiled_layout)
-        apply_to_object(workspace, next_layout)
-        if notify then
-            announce(next_layout)
-        end
-        signal_waybar()
-        verify_applied(workspace, next_layout)
+        cycle_active(ctx)
     end
 
     -- Same closure as the keybind. Waybar on-click reaches it with
@@ -438,47 +484,11 @@ function Swap.setup(opts)
     -- Runtime layout changes are dropped on reload, so re-apply saved layouts on
     -- setup when sticky is enabled. Named entries with no live object stay pending.
     if sticky then
-        if state_ok then
-            local loaded, load_err = read_state(state_file)
-            if loaded then
-                state = loaded
-            else
-                if load_err then
-                    warn("ignoring invalid sticky state: " .. load_err)
-                end
-                local recovered, rec_err, rec_missing = read_state(state_temp_file)
-                if recovered then
-                    state = recovered
-                    local renamed, rename_err = os.rename(state_temp_file, state_file)
-                    if renamed then
-                        chmod_file(state_file, "0600")
-                    else
-                        warn("could not promote recovered state file: " .. tostring(rename_err))
-                    end
-                elseif rec_err and not rec_missing then
-                    warn("ignoring invalid temp sticky state: " .. rec_err)
-                end
-            end
-        end
-        local filtered, invalid_workspaces = core.filter_state(state, config.cycle)
-        state = filtered
-        for _, key in ipairs(invalid_workspaces) do
-            warn("saved layout for workspace " .. key .. " is no longer configured; removed")
-        end
-        if #invalid_workspaces > 0 then
-            persist()
-        end
-        for key, layout in pairs(state) do
-            local kind, identity = core.state_kind(key)
-            if kind == "id" then
-                apply_id(tonumber(identity), layout)
-            elseif kind == "name" then
-                local workspace = unique_named(identity)
-                if workspace then
-                    apply_to_object(workspace, layout)
-                end
-            end
-        end
+        restore_sticky_state(ctx)
+    end
+
+    local function on_signal_waybar()
+        signal_waybar(ctx)
     end
 
     hl.bind(modifier .. " + " .. bind_key, cycle)
@@ -486,17 +496,22 @@ function Swap.setup(opts)
         -- Re-apply after Hyprland creates or activates a window, since the
         -- default layout can replace the startup rule during app launch.
         -- workspace.created applies pending named entries once the object exists.
-        hl.on("workspace.created", restore_workspace)
-        hl.on("workspace.active", restore_active)
+        hl.on("workspace.created", function(workspace)
+            restore_workspace(ctx, workspace)
+        end)
+        hl.on("workspace.active", function(workspace)
+            restore_workspace(ctx, workspace or hl.get_active_workspace())
+            signal_waybar(ctx)
+        end)
         hl.on("window.open", function()
-            if restore_workspace(hl.get_active_workspace()) then
-                signal_waybar()
+            if restore_workspace(ctx, hl.get_active_workspace()) then
+                signal_waybar(ctx)
             end
         end)
     else
-        hl.on("workspace.active", signal_waybar)
+        hl.on("workspace.active", on_signal_waybar)
     end
-    hl.on("monitor.focused", signal_waybar)
+    hl.on("monitor.focused", on_signal_waybar)
 end
 
 return Swap

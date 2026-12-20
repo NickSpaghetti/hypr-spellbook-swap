@@ -19,9 +19,13 @@ local function bare_name(name)
     return name
 end
 
+function Core.layout_matches(configured, tiled_layout)
+    return configured == tiled_layout or bare_name(configured) == tiled_layout
+end
+
 function Core.match_key(cycle, tiled_layout)
     for position, name in ipairs(cycle) do
-        if name == tiled_layout or bare_name(name) == tiled_layout then
+        if Core.layout_matches(name, tiled_layout) then
             return name, position
         end
     end

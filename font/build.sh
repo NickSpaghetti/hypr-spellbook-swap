@@ -5,7 +5,7 @@
 set -euo pipefail
 mkdir -p dist
 fontforge -lang=py -script - <<'PY'
-import fontforge, glob, os, re
+import fontforge, glob, os
 f = fontforge.font()
 f.familyname = "hypr-spellbook-swap-layouts"
 f.fontname   = "hypr-spellbook-swap-layouts"
@@ -14,7 +14,10 @@ f.encoding   = "UnicodeFull"
 f.em         = 1000
 f.ascent, f.descent = 800, 200
 for path in sorted(glob.glob("icons/*.svg")):
-    cp = int(re.match(r"([0-9a-fA-F]{4})", os.path.basename(path)).group(1), 16)
+    prefix = os.path.basename(path)[:4]
+    if len(prefix) != 4:
+        raise ValueError(f"icon filename must start with 4 hex digits: {path}")
+    cp = int(prefix, 16)
     g = f.createChar(cp)
     g.importOutlines(path)
     g.stroke("circular", 60)

@@ -14,6 +14,10 @@ ok.eq(core.next_layout(mock_layout_config, "scrolling"), "dwindle")
 ok.eq(core.next_layout(mock_layout_config, "dwindle"), "lua:grid")
 ok.eq(core.next_layout(mock_layout_config, "grid"), "scrolling") -- wrap; custom layout reported bare
 ok.eq(core.next_layout(mock_layout_config, "unknown"), "scrolling") -- unknown -> default
+ok.eq(core.layout_matches("dwindle", "dwindle"), true)
+ok.eq(core.layout_matches("lua:grid", "grid"), true)
+ok.eq(core.layout_matches("lua:grid", "lua:grid"), true)
+ok.eq(core.layout_matches("lua:grid", "dwindle"), false)
 local matched_name, matched_pos = core.match_key(mock_layout_config.cycle, "grid")
 ok.eq(matched_name, "lua:grid")
 ok.eq(matched_pos, 3)

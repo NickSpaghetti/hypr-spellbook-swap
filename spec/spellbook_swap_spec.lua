@@ -426,5 +426,82 @@ ok.eq(#corrupt_warns, 1)
 ok.eq(corrupt_warns[1]:find(":3: duplicate key 'id:2'", 1, true) ~= nil, true)
 os.execute('rm -rf "' .. corrupt_dir .. '"')
 
+-- 18) cycle() warns and does not crash when no active workspace exists
+local nil_ws_warns = {}
+local nil_ws = fake_hl("scrolling")
+nil_ws.hl.get_active_workspace = function()
+    return nil
+end
+sb.setup({
+    hl = nil_ws.hl,
+    warn = function(m)
+        nil_ws_warns[#nil_ws_warns + 1] = m
+    end,
+    layouts = mock_layout_config,
+    state_dir = shared_dir,
+    notify = false,
+})
+last(nil_ws.binds).fn()
+ok.eq(#nil_ws.rules, 0)
+ok.eq(#nil_ws_warns, 1)
+
+-- 19) cycle() targets an open special workspace when get_active_special_workspace returns it
+local sp_active = fake_hl("scrolling")
+local special_ws = {
+    id = -98,
+    name = "special:scratch",
+    special = true,
+    config_name = "special:scratch",
+    tiled_layout = "scrolling",
+}
+sp_active.hl.get_active_special_workspace = function()
+    return special_ws
+end
+sb.setup({
+    hl = sp_active.hl,
+    layouts = mock_layout_config,
+    state_dir = shared_dir,
+    notify = false,
+})
+last(sp_active.binds).fn()
+ok.eq(last(sp_active.rules).workspace, "special:scratch")
+ok.eq(last(sp_active.rules).layout, "dwindle")
+
+-- 20) window.open only signals waybar when restore_workspace actually applies a layout
+local win_dir = fresh_state_dir()
+local win_calls = fake_hl("scrolling", true)
+sb.setup({
+    hl = win_calls.hl,
+    layouts = mock_layout_config,
+    state_dir = win_dir,
+    sticky = true,
+    notify = false,
+})
+event_fn(win_calls, "window.open")()
+ok.eq(#win_calls.exec, 0) -- nothing restored -> no pkill
+os.execute('rm -rf "' .. win_dir .. '"')
+
+-- 21) verify_applied still persists if focus moves to another workspace before the timer fires
+local fast_dir = fresh_state_dir()
+local ws1 = { id = 2, name = "2", special = false, tiled_layout = "scrolling" }
+local ws2 = { id = 3, name = "3", special = false, tiled_layout = "scrolling" }
+local fast = fake_hl("scrolling", true, { workspace = ws1, workspaces = { ws2 } })
+sb.setup({
+    hl = fast.hl,
+    layouts = mock_layout_config,
+    state_dir = fast_dir,
+    sticky = true,
+    notify = false,
+})
+last(fast.binds).fn() -- ws1 switches to dwindle
+fast.hl.get_active_workspace = function()
+    return ws2 -- user switched to ws2 before 100ms timer fires
+end
+last(fast.timers)()
+local fast_file = io.open(fast_dir .. "/layouts", "r")
+ok.eq(fast_file:read("*a"), "v1\nid:2=dwindle\n")
+fast_file:close()
+os.execute('rm -rf "' .. fast_dir .. '"')
+
 os.execute('rm -rf "' .. shared_dir .. '" "' .. sticky_dir .. '"')
 ok.done()

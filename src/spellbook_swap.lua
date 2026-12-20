@@ -126,7 +126,23 @@ function Swap.setup(opts)
             io.stderr:write("[hypr-spellbook-swap] " .. message .. "\n")
         end
 
-    local base = opts.layouts or assert(loadfile(opts.layouts_path or (REPO .. "/layouts.lua")))()
+    local base = opts.layouts
+    if base == nil then
+        local layouts_path = opts.layouts_path or (REPO .. "/layouts.lua")
+        local chunk, load_err = loadfile(layouts_path)
+        if not chunk then
+            error(
+                "hypr-spellbook-swap: could not load layouts file '"
+                    .. layouts_path
+                    .. "': "
+                    .. tostring(load_err)
+            )
+        end
+        base = chunk()
+    end
+    if type(base) ~= "table" then
+        error("hypr-spellbook-swap: layouts config must be a table, got " .. type(base))
+    end
 
     -- Per-field overrides so layout config lives in hyprland.lua via setup opts.
     -- Copy first (merged with {}) so we never mutate the caller's table or the
@@ -135,6 +151,9 @@ function Swap.setup(opts)
     -- config. cycle/default replace; icons/labels merge onto the defaults.
     local config = merged(base, {})
     config.cycle = opts.cycle or config.cycle
+    if type(config.cycle) ~= "table" then
+        error("hypr-spellbook-swap: config.cycle must be a table, got " .. type(config.cycle))
+    end
     config.default = opts.default or config.default
     config.icons = merged(config.icons, opts.icons)
     config.labels = merged(config.labels, opts.labels)
@@ -158,6 +177,8 @@ function Swap.setup(opts)
         warn("HOME is not set and opts.state_dir was not provided; persistence disabled")
     elseif not core.path_is_safe(state_dir) then
         warn("state_dir is unsafe (quote, NUL, or newline); persistence disabled")
+    elseif not ensure_dir(state_dir) then
+        warn("could not create state_dir '" .. state_dir .. "'; persistence disabled")
     else
         state_ok = true
     end
@@ -199,7 +220,6 @@ function Swap.setup(opts)
     -- (which cannot see these setup opts) renders what you configured, not just
     -- the shipped defaults.
     if state_ok then
-        ensure_dir(state_dir)
         local waybar_text, waybar_err = core.serialize_waybar_config(config)
         if not waybar_text then
             warn("could not serialize waybar config: " .. waybar_err)
@@ -229,11 +249,34 @@ function Swap.setup(opts)
         hl.workspace_rule({ workspace = tostring(id), layout = layout })
     end
 
+    local function active_workspace()
+        if hl.get_active_special_workspace then
+            local special = hl.get_active_special_workspace()
+            if special then
+                return special
+            end
+        end
+        return hl.get_active_workspace()
+    end
+
     local function live_workspaces()
         if hl.get_workspaces then
             return hl.get_workspaces() or {}
         end
         return {}
+    end
+
+    local function find_workspace_by_key(want)
+        for _, workspace in ipairs(live_workspaces()) do
+            if core.persist_key(workspace) == want then
+                return workspace
+            end
+        end
+        local active = active_workspace()
+        if active and core.persist_key(active) == want then
+            return active
+        end
+        return nil
     end
 
     local function name_match_count(name)
@@ -266,7 +309,6 @@ function Swap.setup(opts)
         if not state_ok then
             return
         end
-        ensure_dir(state_dir)
         write_atomic(state_file, state_temp_file, core.serialize_state(state), warn)
     end
 
@@ -301,22 +343,24 @@ function Swap.setup(opts)
 
     local function restore_workspace(workspace)
         if not workspace then
-            return
+            return false
         end
         local saved = core.saved_layout(state, workspace)
         if not saved then
-            return
+            return false
         end
         local name = workspace.name
         if type(name) == "string" and state[core.name_key(name)] == saved then
             if hl.get_workspaces and name_match_count(name) > 1 then
                 warn("workspace name '" .. name .. "' matches more than one workspace; skipped")
-                return
+                return false
             end
         end
         if not core.match_key({ saved }, workspace.tiled_layout) then
             apply_to_object(workspace, saved)
+            return true
         end
+        return false
     end
 
     local function restore_active(workspace)
@@ -355,8 +399,8 @@ function Swap.setup(opts)
             if timer and timer.set_enabled then
                 timer:set_enabled(false)
             end
-            local workspace = hl.get_active_workspace()
-            if workspace and core.persist_key(workspace) == want then
+            local workspace = find_workspace_by_key(want)
+            if workspace then
                 if core.match_key({ requested }, workspace.tiled_layout) then
                     save_layout(workspace, requested)
                 else
@@ -373,7 +417,11 @@ function Swap.setup(opts)
     end
 
     local function cycle()
-        local workspace = hl.get_active_workspace()
+        local workspace = active_workspace()
+        if not workspace then
+            warn("no active workspace; cycle skipped")
+            return
+        end
         local next_layout = core.next_layout(config, workspace.tiled_layout)
         apply_to_object(workspace, next_layout)
         if notify then
@@ -391,7 +439,6 @@ function Swap.setup(opts)
     -- setup when sticky is enabled. Named entries with no live object stay pending.
     if sticky then
         if state_ok then
-            ensure_dir(state_dir)
             local loaded, load_err = read_state(state_file)
             if loaded then
                 state = loaded
@@ -442,8 +489,9 @@ function Swap.setup(opts)
         hl.on("workspace.created", restore_workspace)
         hl.on("workspace.active", restore_active)
         hl.on("window.open", function()
-            restore_workspace(hl.get_active_workspace())
-            signal_waybar()
+            if restore_workspace(hl.get_active_workspace()) then
+                signal_waybar()
+            end
         end)
     else
         hl.on("workspace.active", signal_waybar)

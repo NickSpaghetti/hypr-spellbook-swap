@@ -20,24 +20,18 @@ local function bare_name(name)
 end
 
 function Core.match_key(cycle, tiled_layout)
-    for _, name in ipairs(cycle) do
+    for position, name in ipairs(cycle) do
         if name == tiled_layout or bare_name(name) == tiled_layout then
-            return name
+            return name, position
         end
     end
-    return nil
+    return nil, nil
 end
 
 function Core.next_layout(config, tiled_layout)
-    local current = Core.match_key(config.cycle, tiled_layout)
+    local current, index = Core.match_key(config.cycle, tiled_layout)
     if not current then
         return config.default
-    end
-    local index = 1
-    for position, name in ipairs(config.cycle) do
-        if name == current then
-            index = position
-        end
     end
     return config.cycle[(index % #config.cycle) + 1]
 end
@@ -53,7 +47,7 @@ function Core.resolve_flag(option_value, config_value)
 end
 
 function Core.icon_key(config, tiled_layout)
-    if config.icons[tiled_layout] then
+    if config.icons and config.icons[tiled_layout] then
         return tiled_layout
     end
     return LUA_PREFIX .. tiled_layout
@@ -167,9 +161,22 @@ local function has_any_char(s, chars)
     return false
 end
 
-local function charset_ok(s, allowed)
+local function make_byte_set(chars)
+    local set = {}
+    for i = 1, #chars do
+        set[string.byte(chars, i)] = true
+    end
+    return set
+end
+
+local DIGIT_BYTES = make_byte_set(DIGITS)
+local LETTER_BYTES = make_byte_set(LETTERS)
+local NAME_BYTES = make_byte_set(NAME_CHARS)
+local SPACE_BYTE = string.byte(" ")
+
+local function bytes_ok(s, allowed_bytes)
     for i = 1, #s do
-        if not has_char(allowed, s:sub(i, i)) then
+        if not allowed_bytes[string.byte(s, i)] then
             return false
         end
     end
@@ -186,17 +193,17 @@ function Core.valid_workspace_name(name)
             return false
         end
     end
-    if name:sub(1, 1) == " " or name:sub(#name, #name) == " " then
+    if string.byte(name, 1) == SPACE_BYTE or string.byte(name, #name) == SPACE_BYTE then
         return false
     end
     if RESERVED_NAMES[name] then
         return false
     end
-    return has_char(LETTERS, name:sub(1, 1)) and charset_ok(name, NAME_CHARS)
+    return LETTER_BYTES[string.byte(name, 1)] == true and bytes_ok(name, NAME_BYTES)
 end
 
 local function parse_id(text)
-    if text == "" or not charset_ok(text, DIGITS) then
+    if text == "" or not bytes_ok(text, DIGIT_BYTES) then
         return nil
     end
     local n = tonumber(text, 10)

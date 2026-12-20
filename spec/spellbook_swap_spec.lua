@@ -541,5 +541,32 @@ ok.eq(sb.set(""), false)
 ok.eq(sb.set("lua:nope"), false)
 ok.eq(#set_warns, 2)
 
+-- 24) reset() removes only the active workspace from sticky state, applies
+--     config.default without re-persisting, and reset_key binds SUPER+CTRL+ALT+<key>
+local reset_dir = fresh_state_dir()
+os.execute('mkdir -p "' .. reset_dir .. '"')
+local rf = io.open(reset_dir .. "/layouts", "w")
+rf:write("v1\nid:2=dwindle\nid:3=lua:grid\n")
+rf:close()
+local reset_calls = fake_hl("dwindle", true)
+sb.setup({
+    hl = reset_calls.hl,
+    layouts = mock_layout_config,
+    state_dir = reset_dir,
+    sticky = true,
+    reset_key = "L",
+    notify = false,
+})
+ok.eq(#reset_calls.binds, 2)
+ok.eq(reset_calls.binds[2].combo, "SUPER + CTRL + ALT + L")
+ok.eq(sb.reset, reset_calls.binds[2].fn)
+ok.eq(sb.reset(), true)
+ok.eq(last(reset_calls.rules).workspace, "2")
+ok.eq(last(reset_calls.rules).layout, "scrolling")
+local after_reset = io.open(reset_dir .. "/layouts", "r")
+ok.eq(after_reset:read("*a"), "v1\nid:3=lua:grid\n")
+after_reset:close()
+os.execute('rm -rf "' .. reset_dir .. '"')
+
 os.execute('rm -rf "' .. shared_dir .. '" "' .. sticky_dir .. '"')
 ok.done()

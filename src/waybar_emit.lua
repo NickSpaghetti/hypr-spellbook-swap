@@ -20,21 +20,52 @@ local REPO = dir_of(source)
 local core = dofile(REPO .. "/core.lua")
 local waybar = dofile(REPO .. "/waybar.lua")
 
--- Prefer the effective config sb.setup persisted (so your setup opts -- icons,
--- labels -- reach the bar). SBS_WAYBAR_CONFIG overrides the path (tests). Fall
--- back to the shipped defaults until the first setup has run.
+local ENOENT = 2
+
+local function fail(code, message)
+    io.stderr:write("[hypr-spellbook-swap] " .. message .. "\n")
+    os.exit(code)
+end
+
+-- Prefer the effective v1 config sb.setup persisted (so your setup opts --
+-- icons, labels -- reach the bar). SBS_WAYBAR_CONFIG overrides the path
+-- (tests). Fall back to the shipped defaults only when the default state file
+-- does not exist yet (before first setup).
 local function load_config()
-    local path = os.getenv("SBS_WAYBAR_CONFIG")
-    if not path or path == "" then
-        path = (os.getenv("HOME") or "") .. "/.local/state/hypr-spellbook-swap/waybar.lua"
+    local override = os.getenv("SBS_WAYBAR_CONFIG")
+    local explicit = override ~= nil and override ~= ""
+    local path = explicit and override
+        or ((os.getenv("HOME") or "") .. "/.local/state/hypr-spellbook-swap/waybar")
+
+    local file, open_err, errno = io.open(path, "r")
+    if not file then
+        if not explicit and errno == ENOENT then
+            return dofile(REPO .. "/layouts.lua")
+        end
+        fail(1, "cannot open waybar config: " .. tostring(open_err))
     end
-    local loaded, config = pcall(dofile, path)
-    if loaded and type(config) == "table" then
-        return config
+
+    local content, read_err = file:read("*a")
+    file:close()
+    if content == nil then
+        fail(1, "cannot read waybar config '" .. path .. "': " .. tostring(read_err))
     end
-    return dofile(REPO .. "/layouts.lua")
+
+    local parsed, parse_err = core.parse_waybar_config(content)
+    if parse_err then
+        fail(1, "invalid waybar config: " .. core.format_parse_error(path, parse_err))
+    end
+    return parsed
 end
 
 -- _G.arg (not a bare `arg`) so luacheck doesn't flag the CLI arg table.
 local argv = _G.arg or {}
-io.write(waybar.encode(core.waybar_state(load_config(), argv[1] or "")))
+local layout = argv[1]
+if type(layout) ~= "string" or layout == "" then
+    fail(2, "usage: waybar_emit.lua <tiled_layout>")
+end
+
+local wrote, write_err = io.write(waybar.encode(core.waybar_state(load_config(), layout)))
+if not wrote then
+    fail(1, "cannot write waybar JSON to stdout: " .. tostring(write_err))
+end

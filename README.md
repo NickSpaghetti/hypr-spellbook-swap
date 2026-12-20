@@ -64,6 +64,7 @@ This step is optional. Add `"custom/hypr-spellbook-swap"` to a modules list in `
     "return-type": "json",
     "signal": 8,
     "tooltip": true,
+    "escape": true,
     "format": "{}",
     "on-click": "hypr-spellbook-swap-cycle"
 }
@@ -103,19 +104,20 @@ Pass options to `sb.setup{...}` in your `hyprland.lua`. `sb.setup` is where your
 
 The bundled font already carries glyphs for `master` (U+E901) and `monocle` (U+E903), so adding either to `cycle` shows the right icon with no extra work. Custom layouts report their bare name at runtime, for example `grid`, but you reference them as `lua:grid` in `cycle`, `icons` and `labels`. The module resolves the two for you.
 
-Icons and labels you set apply to both the notification and the Waybar indicator: `sb.setup` writes the effective config to `~/.local/state/hypr-spellbook-swap/waybar.lua`, and the separate Waybar process reads it (it cannot see your `sb.setup` opts directly). `layouts.lua` is only the shipped defaults.
+Icons and labels you set apply to both the notification and the Waybar indicator: `sb.setup` writes the effective config as a `v1` key-value file to `~/.local/state/hypr-spellbook-swap/waybar`, and the separate Waybar process reads it as data (it is never executed as Lua). `layouts.lua` is only the shipped defaults.
 
 Layout names are validated where the module can be authoritative. At load it drops any `lua:` layout in your `cycle` or `default` that is not registered (via `register` or declared in `extra_layouts`) and warns. Built-in and plugin names pass through, because Hyprland owns that namespace and gives no way to list it. As a runtime backstop it reads the layout back after each switch and warns if it did not actually take (Hyprland silently applies an unknown name as `dwindle`).
 
-Sticky state (when `sticky = true`) is a tagged text file at `$state_dir/layouts`:
+Sticky state (when `sticky = true`) is a versioned, tagged text file at `$state_dir/layouts`:
 
 ```
+v1
 id:2=dwindle
 name:coding=scrolling
 name:browser=lua:grid
 ```
 
-Identity and layout fields are percent-encoded for reserved bytes (`%`, `=`, newline), then allowlisted after decode. The file is never executed. Names are compared with `==` against live workspace objects from `hl.get_workspaces()` and `workspace.created`. Layouts are applied with the resolved numeric workspace id, not a selector from the file. Special workspaces use the live object's `config_name`, because a negative id is a relative selector in Hyprland. Malformed names, selector-like strings, and untagged `2=dwindle` lines are rejected.
+Lines are validated directly against the allowlist (no reserved bytes, no duplicate keys, LF-only). The file is never executed. Names are compared with `==` against live workspace objects from `hl.get_workspaces()` and `workspace.created`. Layouts are applied with the resolved numeric workspace id, not a selector from the file. Special workspaces use the live object's `config_name`, because a negative id is a relative selector in Hyprland. Malformed names, selector-like strings, missing `v1` headers, and untagged `2=dwindle` lines are rejected with file, line number, and reason.
 
 ### Adding a layout to the rotation
 
@@ -132,7 +134,7 @@ For a layout the font does not cover, also pass an `icons` and `labels` entry (t
 * `src/init.lua` is the `require` entry point. It self locates and returns the module, so `require("hypr-spellbook-swap")` works from wherever it is installed.
 * `src/core.lua` is the pure layout logic: next in cycle, custom name resolution, state serialization and the Waybar state table. It has no `hl` and no I/O, and it is fully unit tested.
 * `src/spellbook_swap.lua` is the adapter. It wires core to Hyprland's `hl` API for binds, events, workspace rules and notifications, and to on disk state. It decides nothing itself.
-* `src/waybar.lua` and `src/waybar_emit.lua` are the Waybar edge. `waybar_emit.lua` runs as a separate process, so it reads the effective config `sb.setup` persists to `~/.local/state/hypr-spellbook-swap/waybar.lua` (falling back to the shipped defaults), then `core.waybar_state` builds a `{ text, tooltip }` table and `waybar.encode` turns it into the JSON it prints.
+* `src/waybar.lua` and `src/waybar_emit.lua` are the Waybar edge. `waybar_emit.lua` runs as a separate process, so it reads the effective `v1` config `sb.setup` persists to `~/.local/state/hypr-spellbook-swap/waybar` (falling back to the shipped defaults when not yet created), then `core.waybar_state` builds a `{ text, tooltip }` table and `waybar.encode` turns it into the JSON it prints.
 
 ## Compatibility
 

@@ -36,13 +36,26 @@
           # set. It just needs to point at a writable directory -- nothing
           # reads or persists from it here.
           export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-$(mktemp -d)}"
+          export SBS_STATE_DIR="$XDG_RUNTIME_DIR/sbs-state"
           "${hyprlandPkg}/bin/Hyprland" --version
           # --i-am-really-stupid: this runs as root inside the nixos/nix
           # container (a throwaway config-verify sandbox, not a real
           # session), and Hyprland otherwise refuses to start as root.
-          exec "${pkgs.gnumake}/bin/make" verify \
+          "${pkgs.gnumake}/bin/make" verify \
             HYPRLAND="${hyprlandPkg}/bin/Hyprland" \
             HYPRLAND_FLAGS=--i-am-really-stupid
+
+          # Upstream JSON contract check: Aquamarine's CBackend::start()
+          # requires a DRM fd for CGBMAllocator even in headless mode, so a
+          # live compositor cannot start inside a GPU-less Docker / GitHub
+          # Actions container. Instead, verify the exact upstream Hyprland
+          # source tree pinned for this run still emits the `"tiledLayout"`
+          # JSON key that scripts/waybar-layout.sh queries via jq.
+          if ! "${pkgs.gnugrep}/bin/grep" -rnF '"tiledLayout"' "${hyprland}/src"; then
+            echo "nightly contract: upstream Hyprland source no longer emits \"tiledLayout\"" >&2
+            exit 1
+          fi
+          echo "nightly contract: upstream Hyprland source emits \"tiledLayout\""
         '');
       };
     };

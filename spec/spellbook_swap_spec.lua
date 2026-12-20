@@ -118,6 +118,7 @@ end
 
 local function noop() end
 
+local core = dofile("src/core.lua")
 local sb = dofile("src/spellbook_swap.lua")
 
 local shared_dir = fresh_state_dir()
@@ -155,7 +156,7 @@ last(calls.binds).fn()
 local icon_svg = os.getenv("HOME") .. "/.local/share/hypr-spellbook-swap/icons/dwindle.svg"
 local notify_cmd = "notify-send -t 1500 -a hypr-spellbook-swap -i '"
     .. icon_svg
-    .. '\' "Layout" "Dwindle"'
+    .. "' 'Layout' 'Dwindle'"
 ok.eq(contains(calls.exec, notify_cmd), true)
 ok.eq(#calls.notifications, 0)
 
@@ -245,7 +246,7 @@ sb.setup({
 last(first.binds).fn() -- ws 2 -> dwindle; persistence waits for read-back
 last(first.timers)()
 local sticky_saved = io.open(sticky_dir .. "/layouts", "r")
-ok.eq(sticky_saved:read("*a"), "id:2=dwindle\n")
+ok.eq(sticky_saved:read("*a"), "v1\nid:2=dwindle\n")
 sticky_saved:close()
 local second = fake_hl("scrolling", true)
 sb.setup({
@@ -260,7 +261,7 @@ ok.eq(second.rules[1].layout, "dwindle")
 event_fn(second, "workspace.active")()
 ok.eq(#second.rules, 1)
 
--- 11) setup persists the effective (merged) icons/labels for the waybar emit
+-- 11) setup persists the effective (merged) icons/labels as a v1 data file
 local pdir = fresh_state_dir()
 local pv = fake_hl("scrolling")
 sb.setup({
@@ -270,7 +271,10 @@ sb.setup({
     icons = { ["lua:my-foo"] = "F" },
     notify = false,
 })
-local persisted = (loadstring or load)(io.open(pdir .. "/waybar.lua"):read("*a"))()
+local wf_handle = io.open(pdir .. "/waybar", "r")
+local persisted, persisted_err = core.parse_waybar_config(wf_handle:read("*a"))
+wf_handle:close()
+ok.eq(persisted_err, nil)
 ok.eq(persisted.icons["lua:my-foo"], "F")
 ok.eq(persisted.icons.scrolling, "S")
 os.execute('rm -rf "' .. pdir .. '"')
@@ -279,7 +283,7 @@ os.execute('rm -rf "' .. pdir .. '"')
 local recovery_dir = fresh_state_dir()
 os.execute('mkdir -p "' .. recovery_dir .. '"')
 local recovery_file = io.open(recovery_dir .. "/layouts.tmp", "w")
-recovery_file:write("id:2=dwindle\n")
+recovery_file:write("v1\nid:2=dwindle\n")
 recovery_file:close()
 local recovered = fake_hl("scrolling")
 sb.setup({
@@ -292,7 +296,7 @@ sb.setup({
 ok.eq(recovered.rules[1].workspace, "2")
 ok.eq(recovered.rules[1].layout, "dwindle")
 local promoted = io.open(recovery_dir .. "/layouts", "r")
-ok.eq(promoted:read("*a"), "id:2=dwindle\n")
+ok.eq(promoted:read("*a"), "v1\nid:2=dwindle\n")
 promoted:close()
 os.execute('rm -rf "' .. recovery_dir .. '"')
 
@@ -300,7 +304,7 @@ os.execute('rm -rf "' .. recovery_dir .. '"')
 local invalid_state_dir = fresh_state_dir()
 os.execute('mkdir -p "' .. invalid_state_dir .. '"')
 local invalid_state_file = io.open(invalid_state_dir .. "/layouts", "w")
-invalid_state_file:write("id:2=removed\n")
+invalid_state_file:write("v1\nid:2=removed\n")
 invalid_state_file:close()
 local invalid_state = fake_hl("scrolling")
 sb.setup({
@@ -313,7 +317,7 @@ sb.setup({
 })
 ok.eq(#invalid_state.rules, 0)
 local cleaned = io.open(invalid_state_dir .. "/layouts", "r")
-ok.eq(cleaned:read("*a"), "")
+ok.eq(cleaned:read("*a"), "v1\n")
 cleaned:close()
 os.execute('rm -rf "' .. invalid_state_dir .. '"')
 
@@ -322,7 +326,7 @@ os.execute('rm -rf "' .. invalid_state_dir .. '"')
 local pending_dir = fresh_state_dir()
 os.execute('mkdir -p "' .. pending_dir .. '"')
 local pending_file = io.open(pending_dir .. "/layouts", "w")
-pending_file:write("name:coding=scrolling\n")
+pending_file:write("v1\nname:coding=scrolling\n")
 pending_file:close()
 local pending = fake_hl("dwindle")
 sb.setup({
@@ -361,7 +365,7 @@ sb.setup({
 last(named.binds).fn()
 last(named.timers)()
 local named_file = io.open(named_dir .. "/layouts", "r")
-ok.eq(named_file:read("*a"), "name:coding=dwindle\n")
+ok.eq(named_file:read("*a"), "v1\nname:coding=dwindle\n")
 named_file:close()
 local named2 = fake_hl("scrolling", true, { id = 5, name = "coding" })
 sb.setup({
@@ -395,9 +399,32 @@ ok.eq(last(special.rules).workspace, "special:magic")
 ok.eq(last(special.rules).layout, "dwindle")
 last(special.timers)()
 local special_file = io.open(special_dir .. "/layouts", "r")
-ok.eq(special_file:read("*a"), "name:special:magic=dwindle\n")
+ok.eq(special_file:read("*a"), "v1\nname:special:magic=dwindle\n")
 special_file:close()
 os.execute('rm -rf "' .. special_dir .. '"')
+
+-- 17) corrupt sticky state file emits a warning with path, line, and reason
+local corrupt_dir = fresh_state_dir()
+os.execute('mkdir -p "' .. corrupt_dir .. '"')
+local corrupt_file = io.open(corrupt_dir .. "/layouts", "w")
+corrupt_file:write("v1\nid:2=dwindle\nid:2=scrolling\n")
+corrupt_file:close()
+local corrupt_warns = {}
+local corrupt = fake_hl("scrolling")
+sb.setup({
+    hl = corrupt.hl,
+    warn = function(m)
+        corrupt_warns[#corrupt_warns + 1] = m
+    end,
+    layouts = mock_layout_config,
+    state_dir = corrupt_dir,
+    sticky = true,
+    notify = false,
+})
+ok.eq(#corrupt.rules, 0)
+ok.eq(#corrupt_warns, 1)
+ok.eq(corrupt_warns[1]:find(":3: duplicate key 'id:2'", 1, true) ~= nil, true)
+os.execute('rm -rf "' .. corrupt_dir .. '"')
 
 os.execute('rm -rf "' .. shared_dir .. '" "' .. sticky_dir .. '"')
 ok.done()

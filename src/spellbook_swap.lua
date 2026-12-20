@@ -53,8 +53,14 @@ local notify_icon_file = {
     ["lua:grid"] = "lua-grid.svg",
 }
 
+local ENOENT = 2
+
 local function quoted_path(path)
     return "'" .. path .. "'"
+end
+
+local function exec_ok(result)
+    return result == true or result == 0
 end
 
 local function ensure_dir(path)
@@ -62,15 +68,43 @@ local function ensure_dir(path)
         return false
     end
     local q = quoted_path(path)
-    os.execute("mkdir -p -- " .. q .. " && chmod 0700 -- " .. q)
-    return true
+    return exec_ok(os.execute("mkdir -p -- " .. q .. " && chmod 0700 -- " .. q))
 end
 
 local function chmod_file(path, mode)
     if not core.path_is_safe(path) then
-        return
+        return false
     end
-    os.execute("chmod " .. mode .. " -- " .. quoted_path(path))
+    return exec_ok(os.execute("chmod " .. mode .. " -- " .. quoted_path(path)))
+end
+
+local function write_atomic(path, temp_path, content, warn)
+    os.remove(temp_path)
+    local file, open_err = io.open(temp_path, "w")
+    if not file then
+        warn("could not open '" .. temp_path .. "' for writing: " .. tostring(open_err))
+        return false
+    end
+    local wrote, write_err = file:write(content)
+    local closed, close_err = file:close()
+    if not wrote then
+        os.remove(temp_path)
+        warn("could not write '" .. temp_path .. "': " .. tostring(write_err))
+        return false
+    end
+    if not closed then
+        os.remove(temp_path)
+        warn("could not close '" .. temp_path .. "': " .. tostring(close_err))
+        return false
+    end
+    chmod_file(temp_path, "0600")
+    local renamed, rename_err = os.rename(temp_path, path)
+    if not renamed then
+        os.remove(temp_path)
+        warn("could not rename '" .. temp_path .. "' to '" .. path .. "': " .. tostring(rename_err))
+        return false
+    end
+    return true
 end
 
 function Swap.setup(opts)
@@ -109,16 +143,26 @@ function Swap.setup(opts)
     local sticky = core.resolve_flag(opts.sticky, config.sticky)
     local engine = opts.notification_engine or config.notification_engine or "hyprland"
     local signal = opts.waybar_signal or config.waybar_signal or 8
+    if not core.valid_waybar_signal(signal) then
+        warn("waybar_signal '" .. tostring(signal) .. "' is not an integer in 0..30; using 8")
+        signal = 8
+    end
     local modifier = opts.mod or config.mod or "SUPER"
     local bind_key = opts.key or config.key or "L"
 
-    local state_dir = opts.state_dir or (os.getenv("HOME") .. "/.local/state/hypr-spellbook-swap")
-    local state_ok = core.path_is_safe(state_dir)
-    if not state_ok then
+    local home = os.getenv("HOME")
+    local state_dir = opts.state_dir
+        or (home and home ~= "" and (home .. "/.local/state/hypr-spellbook-swap") or nil)
+    local state_ok = false
+    if not state_dir then
+        warn("HOME is not set and opts.state_dir was not provided; persistence disabled")
+    elseif not core.path_is_safe(state_dir) then
         warn("state_dir is unsafe (quote, NUL, or newline); persistence disabled")
+    else
+        state_ok = true
     end
-    local state_file = state_dir .. "/layouts"
-    local state_temp_file = state_file .. ".tmp"
+    local state_file = state_ok and (state_dir .. "/layouts") or nil
+    local state_temp_file = state_ok and (state_file .. ".tmp") or nil
     local state = {} -- tagged key ("id:2" / "name:coding") -> layout name
 
     -- Register custom Lua layouts. Defaults to the bundled providers so the
@@ -156,12 +200,12 @@ function Swap.setup(opts)
     -- the shipped defaults.
     if state_ok then
         ensure_dir(state_dir)
-        local waybar_path = state_dir .. "/waybar.lua"
-        local waybar_file = io.open(waybar_path, "w")
-        if waybar_file then
-            waybar_file:write(core.serialize_config(config))
-            waybar_file:close()
-            chmod_file(waybar_path, "0600")
+        local waybar_text, waybar_err = core.serialize_waybar_config(config)
+        if not waybar_text then
+            warn("could not serialize waybar config: " .. waybar_err)
+        else
+            local waybar_path = state_dir .. "/waybar"
+            write_atomic(waybar_path, waybar_path .. ".tmp", waybar_text, warn)
         end
     end
 
@@ -223,15 +267,7 @@ function Swap.setup(opts)
             return
         end
         ensure_dir(state_dir)
-        os.remove(state_temp_file)
-        local file = io.open(state_temp_file, "w")
-        if file then
-            file:write(core.serialize_state(state))
-            file:close()
-            chmod_file(state_temp_file, "0600")
-            os.rename(state_temp_file, state_file)
-            chmod_file(state_file, "0600")
-        end
+        write_atomic(state_file, state_temp_file, core.serialize_state(state), warn)
     end
 
     local function save_layout(workspace, layout)
@@ -240,13 +276,23 @@ function Swap.setup(opts)
     end
 
     local function read_state(path)
-        local file = io.open(path, "r")
+        local file, open_err, errno = io.open(path, "r")
         if not file then
-            return nil, false
+            if errno == ENOENT then
+                return nil, nil, true
+            end
+            return nil, path .. ": " .. tostring(open_err), false
         end
-        local parsed, valid = core.parse_state(file:read("*a"))
+        local content, read_err = file:read("*a")
         file:close()
-        return parsed, valid
+        if content == nil then
+            return nil, path .. ": " .. tostring(read_err), false
+        end
+        local parsed, parse_err = core.parse_state(content)
+        if parse_err then
+            return nil, core.format_parse_error(path, parse_err), false
+        end
+        return parsed, nil, false
     end
 
     local function signal_waybar()
@@ -283,8 +329,7 @@ function Swap.setup(opts)
         if engine == "sway" then
             local file = notify_icon_file[core.icon_key(config, layout)]
             local image
-            local home = os.getenv("HOME")
-            if file and home then
+            if file and home and home ~= "" then
                 local path = home .. "/.local/share/hypr-spellbook-swap/icons/" .. file
                 if core.path_is_safe(path) then
                     image = quoted_path(path)
@@ -347,16 +392,25 @@ function Swap.setup(opts)
     if sticky then
         if state_ok then
             ensure_dir(state_dir)
-            local loaded, valid = read_state(state_file)
-            if not valid then
-                local recovered, recovered_valid = read_state(state_temp_file)
-                if recovered_valid then
-                    state = recovered
-                    os.rename(state_temp_file, state_file)
-                    chmod_file(state_file, "0600")
-                end
-            elseif loaded then
+            local loaded, load_err = read_state(state_file)
+            if loaded then
                 state = loaded
+            else
+                if load_err then
+                    warn("ignoring invalid sticky state: " .. load_err)
+                end
+                local recovered, rec_err, rec_missing = read_state(state_temp_file)
+                if recovered then
+                    state = recovered
+                    local renamed, rename_err = os.rename(state_temp_file, state_file)
+                    if renamed then
+                        chmod_file(state_file, "0600")
+                    else
+                        warn("could not promote recovered state file: " .. tostring(rename_err))
+                    end
+                elseif rec_err and not rec_missing then
+                    warn("ignoring invalid temp sticky state: " .. rec_err)
+                end
             end
         end
         local filtered, invalid_workspaces = core.filter_state(state, config.cycle)

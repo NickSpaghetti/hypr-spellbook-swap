@@ -57,7 +57,7 @@ run_case() {
             fail "$name: expected exit 0, got $rc (stderr: $(cat "$err_file"))"
             return
         fi
-        if ! jq -er '(.text | strings | length > 0) and (.tooltip | strings | length > 0)' <"$out_file" >/dev/null; then
+        if ! jq -er '(.text | strings | length > 0) and (.tooltip | strings | length > 0) and (.class | strings | length > 0)' <"$out_file" >/dev/null; then
             fail "$name: output is not valid Waybar JSON: $(cat "$out_file")"
             return
         fi

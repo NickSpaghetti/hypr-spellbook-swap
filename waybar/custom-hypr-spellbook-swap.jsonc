@@ -8,5 +8,6 @@
     "tooltip": true,
     "escape": true,
     "format": "{}",
-    "on-click": "hypr-spellbook-swap-cycle"
+    "on-click": "hypr-spellbook-swap-cycle",
+    "on-click-right": "hypr-spellbook-swap-cycle prev"
 }

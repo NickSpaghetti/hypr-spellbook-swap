@@ -89,7 +89,7 @@ Pass options to `sb.setup{...}` in your `hyprland.lua`. `sb.setup` is where your
 | --- | --- | --- |
 | `cycle` | `{ "scrolling", "dwindle", "lua:grid" }` | Rotation order. Use any built in layout name, or `"lua:<name>"` for a custom layout. |
 | `default` | `"scrolling"` | Layout to switch to when the current one is not in `cycle`. |
-| `icons` | glyphs for scrolling, dwindle, master, lua:grid | Map of layout key to the glyph shown in Waybar. Merged onto the defaults, so you only specify what you add or change. |
+| `icons` | glyphs for scrolling, dwindle, master, monocle, lua:grid | Map of layout key to the glyph shown in Waybar. Merged onto the defaults, so you only specify what you add or change. |
 | `labels` | names for the same layouts | Map of layout key to a human name used in the tooltip and notification. Merged onto the defaults. |
 | `notify` | `false` | Show a notification on switch. |
 | `notification_engine` | `"hyprland"` | Use `"hyprland"` for the native overlay via `hl.notification`, or `"sway"` for `notify-send`. |

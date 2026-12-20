@@ -52,14 +52,14 @@ os.remove(empty_home)
 local code0, output, err0 =
     run_cmd("HOME='" .. empty_home .. "' SBS_WAYBAR_CONFIG='' lua src/waybar_emit.lua dwindle")
 ok.eq(code0, 0)
-ok.eq(output, '{"text":"\238\164\128","tooltip":"Layout: Dwindle"}')
+ok.eq(output, '{"class":"dwindle","text":"\238\164\128","tooltip":"Layout: Dwindle"}')
 ok.eq(err0, "")
 
 -- monocle uses its bundled U+E903 glyph (\238\164\131) and default label
 local code_monocle, out_monocle, err_monocle =
     run_cmd("HOME='" .. empty_home .. "' SBS_WAYBAR_CONFIG='' lua src/waybar_emit.lua monocle")
 ok.eq(code_monocle, 0)
-ok.eq(out_monocle, '{"text":"\238\164\131","tooltip":"Layout: Monocle"}')
+ok.eq(out_monocle, '{"class":"monocle","text":"\238\164\131","tooltip":"Layout: Monocle"}')
 ok.eq(err_monocle, "")
 
 -- end-to-end (persisted): emit reads the effective v1 config sb.setup wrote
@@ -71,7 +71,7 @@ local code1, out2, err1 =
     run_cmd("SBS_WAYBAR_CONFIG='" .. tmp .. "' lua src/waybar_emit.lua dwindle")
 os.remove(tmp)
 ok.eq(code1, 0)
-ok.eq(out2, '{"text":"X","tooltip":"Layout: DW"}')
+ok.eq(out2, '{"class":"dwindle","text":"X","tooltip":"Layout: DW"}')
 ok.eq(err1, "")
 
 -- explicit nonexistent SBS_WAYBAR_CONFIG exits 1 with a diagnostic on stderr

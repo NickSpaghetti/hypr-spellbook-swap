@@ -83,6 +83,7 @@ function Core.waybar_state(config, tiled_layout)
     return {
         text = icon,
         tooltip = "Layout: " .. label,
+        class = bare_name(tiled_layout),
     }
 end
 

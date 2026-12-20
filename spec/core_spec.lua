@@ -44,11 +44,16 @@ ok.eq(core.icon_key({}, "grid"), "lua:grid")
 local waybar = core.waybar_state(mock_layout_config, "dwindle")
 ok.eq(waybar.text, "D")
 ok.eq(waybar.tooltip, "Layout: Dwindle")
+ok.eq(waybar.class, "dwindle")
+
+local custom_waybar = core.waybar_state(mock_layout_config, "lua:grid")
+ok.eq(custom_waybar.class, "grid")
 
 -- unknown layout: fall back to "?" icon and the bare name in the tooltip
 local unknown = core.waybar_state(mock_layout_config, "unknown")
 ok.eq(unknown.text, "?")
 ok.eq(unknown.tooltip, "Layout: unknown")
+ok.eq(unknown.class, "unknown")
 
 ok.eq(core.valid_workspace_name("coding"), true)
 ok.eq(core.valid_workspace_name("Better anime"), true)
